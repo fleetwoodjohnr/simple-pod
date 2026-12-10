@@ -32,7 +32,7 @@ WEB = ROOT / "web"
 VOICES = Path(os.environ.get("SIMPLEPOD_VOICES", ROOT / "voices"))
 DATA = Path(os.environ.get("SIMPLEPOD_DATA", ROOT / "data"))
 PODS, INBOX = DATA / "podcasts", DATA / "inbox"
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 REPO = os.environ.get("SIMPLEPOD_REPO", "fleetwoodjohnr/simple-pod")  # where releases come from
 PORT = int(os.environ.get("PORT", 8080))  # plain HTTP: the app for this computer, a redirect for others
 HTTPS_PORT = int(os.environ.get("HTTPS_PORT", 8443))
@@ -683,6 +683,17 @@ def install_update(tag):
         subprocess.run([str(ROOT / "scripts" / "install.sh")], check=True, env={**os.environ, "VOICES": " ".join(voices())})
 
 
+QUIT = threading.Event()  # the desktop window closed: stop once idle, unless a page opens again
+
+
+def quit_when_idle():
+    time.sleep(0.5)  # after the reply is out
+    while QUIT.is_set() and busy():
+        time.sleep(5)
+    if QUIT.is_set():
+        os.kill(os.getpid(), signal.SIGTERM)
+
+
 def restart_when_idle():
     while busy():
         time.sleep(10)
@@ -753,7 +764,7 @@ class Handler(BaseHTTPRequestHandler):
         ("DELETE", "/api/sessions/([0-9a-f]{16})", "delete_session"), ("POST", "/api/update/check", "post_check"),
         ("POST", "/api/update/install", "post_install"), ("GET", "/api/wifi/scan", "get_scan"),
         ("POST", "/api/wifi", "post_wifi"), ("POST", "/api/bluetooth/pair", "post_pair"),
-        ("GET", "/api/bluetooth/devices", "get_devices"),
+        ("GET", "/api/bluetooth/devices", "get_devices"), ("POST", "/api/quit", "post_quit"),
         ("DELETE", f"/api/bluetooth/devices/({ADDR.pattern})", "delete_device"),
     ]
 
@@ -875,6 +886,8 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- access --
     def get_session(self):
+        if self.local:
+            QUIT.clear()  # Simple Pod opened again on this computer: keep running
         self.send_json({"authed": self.local or bool(self.session_id()), "local": self.local, "version": VERSION})
 
     def post_login(self):
@@ -1046,6 +1059,14 @@ class Handler(BaseHTTPRequestHandler):
         bt("pair", "120")
         PAIRING["until"] = time.time() + 120
         self.send_json({"pairing_left": 120})
+
+    def post_quit(self):
+        """The desktop window closed: stop, after any podcast still being made or sent."""
+        if not self.local:
+            raise Fail(403, "Only this computer can stop Simple Pod.")
+        QUIT.set()
+        threading.Thread(target=quit_when_idle, daemon=True).start()
+        self.send_json({"busy": busy()})
 
     def get_devices(self):
         self.send_json(bt_devices())

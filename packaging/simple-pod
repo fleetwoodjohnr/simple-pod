@@ -30,8 +30,9 @@ esac
 
 up() { "$PY" -c "import urllib.request as u; u.urlopen('$URL/api/session', timeout=2)" 2>/dev/null; }
 
+mkdir -p "$SIMPLEPOD_DATA"
 if ! up; then
-  mkdir -p "$SIMPLEPOD_DATA"
+  export SIMPLEPOD_QUIT_ON_CLOSE=1  # the window stops the server it started; see desktop/main.js
   LOG="$SIMPLEPOD_DATA/server.log"
   if [ -n "${APPIMAGE:-}" ]; then
     # An AppImage stays mounted only while this script runs, so keep it running with the server.
@@ -51,5 +52,18 @@ if ! up; then
   done
 fi
 
-xdg-open "$URL" >/dev/null 2>&1 || echo "Simple Pod is running: open $URL in your browser."
+# The desktop window (x86_64 builds). Without the setuid sandbox helper (the AppImage), Chromium needs
+# user namespaces, which Ubuntu 24.04 and later restrict; the window only shows Simple Pod's own pages.
+WIN="$HERE/electron/simple-pod"
+NOSANDBOX=""
+if [ ! -u "$HERE/electron/chrome-sandbox" ] &&
+  [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
+  NOSANDBOX=--no-sandbox
+fi
+if [ -x "$WIN" ] && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] &&
+  "$WIN" $NOSANDBOX >"$SIMPLEPOD_DATA/window.log" 2>&1; then
+  :
+elif ! xdg-open "$URL" >/dev/null 2>&1; then
+  echo "Simple Pod is running: open $URL in your browser."
+fi
 if [ -n "${SERVER:-}" ]; then wait "$SERVER"; fi

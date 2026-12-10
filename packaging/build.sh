@@ -4,8 +4,9 @@
 # voices, so it works offline on any distro with glibc 2.28 or newer.
 #   packaging/build.sh            both CPUs
 #   packaging/build.sh x86_64     one
-# Needs uv, podman (each format is built with its own distro's tools in a container), mksquashfs, and
-# the AppImage runtime that electron-builder downloads for the other Simple apps.
+# Needs uv, podman (each format is built with its own distro's tools in a container), mksquashfs, unzip,
+# ImageMagick, and the AppImage runtime electron-builder caches for the other Simple apps. Electron, for
+# the desktop window, comes from electron-builder's cache or Electron's release page, checked either way.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 VERSION=$(sed -nE 's/^VERSION = "(.*)"/\1/p' simplepod.py)
@@ -13,6 +14,8 @@ PYTHON=3.12.16  # onnxruntime has wheels for CPython 3.11 to 3.14
 DEPS="piper-tts==1.9.0 onnxruntime==1.32.0"
 VOICES="en_US-ljspeech-medium en_US-joe-medium"
 RUNTIMES=${APPIMAGE_RUNTIMES:-$HOME/.cache/electron-builder/appimage/appimage-12.0.1}
+ELECTRON=45.3.4  # same major version as Simple Cell
+
 SUMMARY="Offline two-voice podcast maker"
 DESC="Turns a two-speaker transcript into a podcast with Piper text-to-speech, offline. Use it in this computer's browser, or from a phone on the same Wi-Fi."
 URL=https://github.com/fleetwoodjohnr/simple-pod
@@ -29,8 +32,9 @@ done
 
 for ARCH in ${*:-x86_64 aarch64}; do
   case $ARCH in
-    x86_64) DEB=amd64 RT=x64 ;;
-    aarch64) DEB=arm64 RT=arm64 ;;
+    # RT names the AppImage runtime and Electron build; the checksums are from Electron's SHASUMS256.txt.
+    x86_64) DEB=amd64 RT=x64 ESHA=696689916f56fc12dd3085527351751ff0845c37eda45df420fc0d7aecc841f3 ;;
+    aarch64) DEB=arm64 RT=arm64 ESHA=619d0431bc7653acb10af4f803538322b8665926daf0938b87e6139ffb004b9d ;;
     *) echo "Unknown CPU: $ARCH (use x86_64 or aarch64)" >&2; exit 1 ;;
   esac
   echo "== $ARCH"
@@ -54,6 +58,29 @@ for ARCH in ${*:-x86_64 aarch64}; do
   cp -r web "$APP/web"
   install -m 755 packaging/simple-pod "$APP/simple-pod"
   for v in $VOICES; do cp "voices/$v.onnx" "voices/$v.onnx.json" "$APP/voices/"; done
+
+  # The desktop window: Electron showing Simple Pod's page; see desktop/main.js.
+  ZIP=$(ls "$HOME"/.cache/electron/*/electron-v$ELECTRON-linux-$RT.zip build/electron/electron-v$ELECTRON-linux-$RT.zip \
+    2>/dev/null | head -1 || true)
+  if [ -z "$ZIP" ]; then
+    ZIP=build/electron/electron-v$ELECTRON-linux-$RT.zip
+    mkdir -p build/electron
+    curl -fsSL -o "$ZIP" "https://github.com/electron/electron/releases/download/v$ELECTRON/electron-v$ELECTRON-linux-$RT.zip"
+  fi
+  echo "$ESHA  $ZIP" | sha256sum -c --quiet
+  W=$APP/electron
+  unzip -q "$ZIP" -d "$W"
+  mv "$W/electron" "$W/simple-pod"
+  rm -f "$W/resources/default_app.asar"
+  find "$W/locales" -name '*.pak' ! -name en-US.pak -delete
+  mkdir "$W/resources/app"
+  cp desktop/main.js desktop/preload.js desktop/package.json "$W/resources/app/"
+  magick -background none -density 384 web/icon.svg -resize 256x256 "$W/resources/app/icon.png"
+  chmod 4755 "$W/chrome-sandbox"  # owned by root in the packages: Chromium's setuid sandbox helper
+  # Recommended, not required: without them (a headless server) Simple Pod opens in the browser.
+  DEB_GUI=", libgtk-3-0, libnss3, libxss1, libxtst6, libatspi2.0-0, libgbm1, libasound2t64 | libasound2"
+  RPM_GUI=$'\nRecommends: (gtk3 or libgtk-3-0)\nRecommends: (nss or mozilla-nss)\nRecommends: (libXScrnSaver or libXss1)\nRecommends: (libXtst or libXtst6)\nRecommends: at-spi2-core\nRecommends: (mesa-libgbm or libgbm1)\nRecommends: (alsa-lib or libasound2)'
+  ARCH_GUI=$'\noptdepend = gtk3: the desktop window\noptdepend = nss: the desktop window\noptdepend = libxss: the desktop window\noptdepend = libxtst: the desktop window\noptdepend = alsa-lib: the desktop window'
   ln -s /opt/simple-pod/simple-pod "$S/usr/bin/simple-pod"
   cp web/icon.svg "$S/usr/share/icons/hicolor/scalable/apps/simple-pod.svg"
   cat > "$S/usr/share/applications/simple-pod.desktop" <<EOF
@@ -67,6 +94,7 @@ Icon=simple-pod
 Terminal=false
 Categories=AudioVideo;Audio;
 Keywords=podcast;text to speech;tts;transcript;
+StartupWMClass=simple-pod
 EOF
   cat > "$S/usr/lib/systemd/user/simple-pod.service" <<EOF
 [Unit]
@@ -93,7 +121,7 @@ Architecture: $DEB
 Maintainer: $MAINTAINER
 Installed-Size: $(du -sk --exclude=DEBIAN "$B/deb" | cut -f1)
 Depends: openssl, ca-certificates
-Recommends: ffmpeg, avahi-utils, xdg-utils
+Recommends: ffmpeg, avahi-utils, xdg-utils$DEB_GUI
 Section: sound
 Priority: optional
 Homepage: $URL
@@ -116,7 +144,7 @@ Requires: openssl
 Requires: ca-certificates
 Recommends: /usr/bin/ffmpeg
 Recommends: (avahi-tools or avahi-utils)
-Recommends: xdg-utils
+Recommends: xdg-utils$RPM_GUI
 %global debug_package %{nil}
 %global __os_install_post %{nil}
 %global _build_id_links none
@@ -155,7 +183,7 @@ depend = openssl
 depend = ca-certificates
 optdepend = ffmpeg: MP3 output (WAV without it)
 optdepend = avahi: the simple-pod.local address
-optdepend = xdg-utils: open the browser from the app menu
+optdepend = xdg-utils: open the browser from the app menu$ARCH_GUI
 EOF
   run -w "/$B/arch" docker.io/library/archlinux:latest sh -c "export LANG=C;
     bsdtar --no-xattrs --no-acls --no-fflags -czf .MTREE --format=mtree --options='!all,use-set,type,uid,gid,mode,time,size,md5,sha256,link' .PKGINFO opt usr &&
@@ -164,6 +192,7 @@ EOF
   if [ -f "$RUNTIMES/runtime-$RT" ]; then
     D=$B/AppDir
     cp -al "$APP" "$D"
+    rm -f "$D/electron/chrome-sandbox"  # setuid can't work from an AppImage; the launcher handles it
     printf '%s\n' "-$ARCH.AppImage" > "$D/packaged"
     ln -s simple-pod "$D/AppRun"
     cp "$S/usr/share/applications/simple-pod.desktop" "$D/"

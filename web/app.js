@@ -69,6 +69,7 @@ function applyTheme() {
   $('#theme').title = `Theme: ${t} (click to change)`;
   $('#theme').setAttribute('aria-label', $('#theme').title);
   document.querySelectorAll('#s-theme [data-theme]').forEach((b) => b.setAttribute('aria-checked', b.dataset.theme === t));
+  window.simplePodDesktop?.theme(document.documentElement.classList.contains('dark')); // window buttons
 }
 $('#theme').onclick = () => {
   const order = ['system', 'light', 'dark'];

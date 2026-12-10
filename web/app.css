@@ -135,6 +135,9 @@ input[type='range'] { width: 100%; accent-color: var(--accent); }
 
 /* ---- title bar (TitleBar.tsx) ---- */
 .titlebar { display: flex; align-items: center; gap: 6px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--border); background: var(--bg); }
+/* In the desktop window the title bar moves the window and leaves room for its buttons (0 in a browser). */
+.titlebar { -webkit-app-region: drag; padding-right: calc(8px + 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)); }
+.titlebar button { -webkit-app-region: no-drag; }
 .logo { width: 22px; height: 22px; margin-right: 4px; }
 .tab { height: 30px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; color: var(--text-2); font-size: 12.5px; cursor: pointer; }
 .tab.active { background: var(--panel); color: var(--text); font-weight: 500; box-shadow: 0 0 0 1px var(--border), 0 1px 2px rgb(0 0 0 / 0.05); }

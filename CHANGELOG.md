@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1 (2026-12-10)
+
+- Simple Pod is a desktop app now: the installers (x86_64 and ARM) open it in its own window instead of a browser tab. Its title bar is the window's title bar, like Simple Cell and Simple Docs.
+- Closing the window stops Simple Pod, after any podcast still being made or sent. A Simple Pod that was already running, such as an enabled service, keeps running for phones.
+
 ## 0.3.0 (2026-12-09)
 
 - Linux installers: .rpm (Fedora, RHEL, openSUSE), .deb (Debian, Ubuntu, Raspberry Pi OS), Arch package and AppImage, for x86_64 and aarch64. Each includes Python, Piper and two voices, so it works offline straight away. Simple Pod appears in the app menu and runs as a systemd user service.

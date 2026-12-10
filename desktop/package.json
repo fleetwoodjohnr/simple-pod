@@ -1,0 +1,8 @@
+{
+  "name": "simple-pod",
+  "productName": "Simple Pod",
+  "desktopName": "simple-pod.desktop",
+  "description": "Simple Pod's desktop window",
+  "license": "MIT",
+  "main": "main.js"
+}
