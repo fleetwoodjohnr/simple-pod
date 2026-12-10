@@ -2,3 +2,4 @@
 data/
 voices/
 __pycache__/
+.release-keys/

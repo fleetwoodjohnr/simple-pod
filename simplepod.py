@@ -1,18 +1,26 @@
 #!/usr/bin/env python3
 """Simple Pod: turn a two-speaker transcript into a podcast, offline, with Piper TTS."""
 import collections
+import hashlib
+import hmac
+import http.cookies
 import io
+import ipaddress
 import json
 import os
 import queue
 import re
+import secrets
 import shutil
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -24,9 +32,13 @@ WEB = ROOT / "web"
 VOICES = Path(os.environ.get("SIMPLEPOD_VOICES", ROOT / "voices"))
 DATA = Path(os.environ.get("SIMPLEPOD_DATA", ROOT / "data"))
 PODS, INBOX = DATA / "podcasts", DATA / "inbox"
-PORT = int(os.environ.get("PORT", 8080))
+VERSION = "0.2.0"
+REPO = os.environ.get("SIMPLEPOD_REPO", "fleetwoodjohnr/simple-pod")  # where releases come from
+PORT = int(os.environ.get("PORT", 8080))  # plain HTTP: the app for this computer, a redirect for others
+HTTPS_PORT = int(os.environ.get("HTTPS_PORT", 8443))
 NAME = "simple-pod"
-BLUETOOTH = os.environ.get("SIMPLEPOD_BLUETOOTH", "")  # adapter name, set by pi-setup.sh
+BLUETOOTH = os.environ.get("SIMPLEPOD_BLUETOOTH", "")  # adapter name; set by pi-setup.sh, turns Bluetooth on
+MANAGE_WIFI = os.environ.get("SIMPLEPOD_MANAGE_WIFI") == "1"  # Pi only: Settings may change the network
 DEFAULTS = os.environ.get("SIMPLEPOD_DEFAULT_VOICES", "en_US-ljspeech-medium,en_US-joe-medium").split(",")
 MAX_BODY = 2 * 1024 * 1024
 FFMPEG = shutil.which("ffmpeg")
@@ -314,6 +326,11 @@ def watch_inbox():
         time.sleep(5)
 
 
+def busy():
+    return (any(m["status"] in ("queued", "generating") for m in list_meta())
+            or any(s["state"] == "sending" for s in SENDS.values()))
+
+
 # ---- network --------------------------------------------------------------
 
 def lan_ip():
@@ -331,6 +348,9 @@ def lan_ip():
         return "127.0.0.1"
 
 
+ALIAS = None  # avahi-publish process, so simple-pod.local works on the laptop too
+
+
 def publish_alias(ip):
     """Make simple-pod.local resolve on a machine with another hostname (the laptop)."""
     if socket.gethostname().split(".")[0] == NAME or not shutil.which("avahi-publish"):
@@ -340,8 +360,348 @@ def publish_alias(ip):
 
 
 def urls():
-    port = "" if PORT == 80 else f":{PORT}"
-    return [f"http://{NAME}.local{port}", f"http://{lan_ip()}{port}"]
+    port = "" if HTTPS_PORT == 443 else f":{HTTPS_PORT}"
+    return [f"https://{NAME}.local{port}", f"https://{lan_ip()}{port}"]
+
+
+# ---- security: HTTPS with a local CA, and an access code --------------------
+
+TLS = DATA / "tls"
+SECRETS = DATA / "secrets.json"
+CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # 8 of these = 40 bits, no 0/O or 1/I mix-ups
+COOKIE = "sp_session"
+AUTH_LOCK = threading.Lock()
+FAILS = {}  # ip -> (failures, locked until)
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
+
+
+def openssl(*args):
+    subprocess.run(["openssl", *map(str, args)], check=True, capture_output=True)
+
+
+def ensure_tls():
+    """A local CA (install it on a phone to remove the warning) and a server certificate it signs."""
+    TLS.mkdir(parents=True, exist_ok=True)
+    TLS.chmod(0o700)
+    ca_key, ca, key, csr, crt = (TLS / n for n in ("ca.key", "ca.crt", "server.key", "server.csr", "server.crt"))
+    if not ca.exists():
+        openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", 3650,
+                "-keyout", ca_key, "-out", ca, "-subj", "/CN=Simple Pod local CA",
+                "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign")
+        crt.unlink(missing_ok=True)
+    expiring = not crt.exists() or subprocess.run(
+        ["openssl", "x509", "-checkend", str(30 * 86400), "-noout", "-in", str(crt)], capture_output=True).returncode
+    if expiring:
+        san = ",".join([f"DNS:{NAME}.local", "DNS:localhost"] + [f"IP:{ip}" for ip in sorted({"127.0.0.1", "10.42.0.1", lan_ip()})])
+        openssl("req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", key,
+                "-out", csr, "-subj", f"/CN={NAME}.local", "-addext", f"subjectAltName={san}",
+                "-addext", "extendedKeyUsage=serverAuth", "-addext", "basicConstraints=critical,CA:FALSE")
+        # 825 days is the longest validity iPhones accept for a server certificate.
+        openssl("x509", "-req", "-in", csr, "-CA", ca, "-CAkey", ca_key, "-set_serial", secrets.randbits(63),
+                "-days", 825, "-copy_extensions", "copyall", "-out", crt)
+        csr.unlink()
+    ca_key.chmod(0o600)
+    key.chmod(0o600)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(crt, key)
+    return ctx
+
+
+def fingerprint():
+    der = ssl.PEM_cert_to_DER_cert((TLS / "ca.crt").read_text())
+    return ":".join(f"{b:02X}" for b in hashlib.sha256(der).digest())
+
+
+def save_secrets(s):
+    tmp = SECRETS.with_suffix(".tmp")
+    tmp.touch(mode=0o600)
+    tmp.write_text(json.dumps(s))
+    tmp.replace(SECRETS)
+
+
+def load_secrets():
+    try:
+        return json.loads(SECRETS.read_text())
+    except (OSError, ValueError):
+        s = {"code": new_code(), "sessions": {}}
+        save_secrets(s)
+        return s
+
+
+def new_code():
+    return "".join(secrets.choice(CODE_ALPHABET) for _ in range(8))
+
+
+def fmt_code(code):
+    return f"{code[:4]}-{code[4:]}"
+
+
+def norm_code(code):
+    return re.sub(r"[^A-Z0-9]", "", str(code).upper())
+
+
+def token_id(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def device_name(ua):
+    system = next((n for k, n in (("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android"), ("Mac OS", "Mac"),
+                                  ("Windows", "Windows"), ("Linux", "Linux")) if k in ua), "a device")
+    browser = next((n for k, n in (("Edg/", "Edge"), ("Firefox/", "Firefox"), ("Chrome/", "Chrome"),
+                                   ("Safari/", "Safari")) if k in ua), "Browser")
+    return f"{browser} on {system}"
+
+
+def login(ip, code, ua):
+    """Return a new session token, or raise PermissionError (locked out) / ValueError (wrong code)."""
+    with AUTH_LOCK:
+        fails, until = FAILS.get(ip, (0, 0))
+        if time.time() < until:
+            raise PermissionError(f"Too many tries. Wait {int(until - time.time()) + 1} seconds.")
+        s = load_secrets()
+        if not hmac.compare_digest(norm_code(code), s["code"]):
+            fails += 1
+            FAILS[ip] = (fails, time.time() + (min(60 * 2 ** (fails - 5), 3600) if fails >= 5 else 0))
+            raise ValueError("That code isn't right.")
+        FAILS.pop(ip, None)
+        token = secrets.token_urlsafe(32)
+        s["sessions"][token_id(token)] = {"name": device_name(ua), "created": time.time(), "seen": time.time()}
+        save_secrets(s)
+        return token
+
+
+# ---- Bluetooth (Pi): runs scripts/bluetooth.py with the system Python, which has dbus ----
+
+BT_HELPER = ROOT / "scripts" / "bluetooth.py"
+OBEX_BUS = DATA / "obex-bus"  # address of obexd's private D-Bus, written by `bluetooth.py obex`
+ADDR = re.compile(r"[0-9A-F]{2}(?::[0-9A-F]{2}){5}")
+SENDS = {}  # podcast id -> Bluetooth transfer state, shown in the library
+PAIRING = {"until": 0}
+
+
+def bt(*args, timeout=30):
+    r = subprocess.run(["/usr/bin/python3", str(BT_HELPER), *args], capture_output=True, text=True, timeout=timeout)
+    if r.returncode:
+        raise RuntimeError((r.stderr.strip().splitlines() or ["Bluetooth isn't responding."])[-1])
+    return r.stdout
+
+
+def bt_devices():
+    return json.loads(bt("list")) if BLUETOOTH else []
+
+
+def safe_name(title):
+    return " ".join(re.sub(r"[^A-Za-z0-9 ._-]+", "", title).split()).strip(" .") or "podcast"  # also for headers, which are latin-1
+
+
+def bt_send(pid, addr):
+    meta = json.loads((PODS / f"{pid}.json").read_text())
+    src = PODS / meta["file"]
+    state = SENDS[pid] = {"device": addr, "state": "sending", "sent": 0, "size": src.stat().st_size, "error": None}
+    out = DATA / "outbox"
+    out.mkdir(exist_ok=True)
+    link = out / f"{safe_name(meta['title'])}{src.suffix}"  # the phone saves the file under this name
+    try:
+        link.unlink(missing_ok=True)
+        os.link(src, link)
+        env = {**os.environ, "DBUS_SESSION_BUS_ADDRESS": OBEX_BUS.read_text().strip()}
+        proc = subprocess.Popen(["/usr/bin/python3", str(BT_HELPER), "send", addr, str(link)], env=env, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        last = ""
+        for line in proc.stdout:
+            if line.startswith("progress "):
+                state["sent"] = int(line.split()[1])
+            elif line.strip():
+                last = line.strip()
+        if proc.wait():
+            raise RuntimeError(last or "The phone didn't accept the file.")
+        state.update(state="done", sent=state["size"])
+    except Exception as e:
+        state.update(state="failed", error=str(e))
+    finally:
+        link.unlink(missing_ok=True)
+
+
+# ---- Wi-Fi (Pi): NetworkManager via nmcli; a polkit rule from pi-setup.sh allows it -------
+
+HOTSPOT = "simple-pod-hotspot"
+WIFI_IF = os.environ.get("SIMPLEPOD_WIFI_IF", "wlan0")
+NET = {"message": None}
+
+
+def nmcli(*args, timeout=60):
+    return subprocess.run(["nmcli", *args], capture_output=True, text=True, timeout=timeout)
+
+
+def terse(line, n):
+    """Fields of one `nmcli -t` line. Colons inside values arrive escaped as \\:."""
+    fields = [f.replace("\\:", ":").replace("\\\\", "\\") for f in re.split(r"(?<!\\):", line)]
+    return (fields + [""] * n)[:n]
+
+
+def wifi_status():
+    pw = DATA / "hotspot-password"  # written by pi-setup.sh
+    st = {"mode": "offline", "ssid": None, "saved": [], "message": NET["message"],
+          "hotspot_password": pw.read_text().strip() if pw.exists() else None}
+    for line in nmcli("-t", "-f", "TYPE,STATE,CONNECTION", "device").stdout.splitlines():
+        typ, state, conn = terse(line, 3)
+        if typ == "wifi":
+            st["mode"] = "hotspot" if conn == HOTSPOT else "wifi" if state == "connected" else "offline"
+            st["ssid"] = conn or None
+            break
+    for line in nmcli("-t", "-f", "NAME,TYPE", "connection", "show").stdout.splitlines():
+        name, typ = terse(line, 2)
+        if typ == "802-11-wireless" and name != HOTSPOT:
+            st["saved"].append(name)
+    return st
+
+
+def wifi_scan():
+    nets = {}
+    for line in nmcli("-t", "-f", "SSID,SIGNAL,SECURITY", "device", "wifi", "list", "--rescan", "yes").stdout.splitlines():
+        ssid, strength, security = terse(line, 3)
+        strength = int(strength) if strength.isdigit() else 0
+        if ssid and strength > nets.get(ssid, {}).get("signal", -1):
+            nets[ssid] = {"ssid": ssid, "signal": strength, "secure": security not in ("", "--")}
+    return sorted(nets.values(), key=lambda n: -n["signal"])
+
+
+def wifi_switch(ssid=None, password=""):
+    """Background job: the page that asked loses its connection as soon as the radio changes mode."""
+    time.sleep(2)
+    if ssid is None:
+        r = nmcli("connection", "up", HOTSPOT)
+        NET["message"] = r.returncode and f"Couldn't start the hotspot: {r.stderr.strip()}" or None
+        return
+    saved = ssid in wifi_status()["saved"]
+    # ponytail: the password is briefly visible to other local users in the process list; the Pi has one user.
+    security = ["wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", password] if password else []
+    if not saved:
+        nmcli("connection", "add", "type", "wifi", "ifname", WIFI_IF, "con-name", ssid, "ssid", ssid, *security)
+    elif password:
+        nmcli("connection", "modify", ssid, *security)
+    r = nmcli("--wait", "45", "connection", "up", ssid, timeout=90)
+    if r.returncode:
+        if not saved:
+            nmcli("connection", "delete", ssid)
+        nmcli("connection", "up", HOTSPOT)  # never leave the Pi unreachable
+        NET["message"] = f"Couldn't join “{ssid}”, so the hotspot is back on. {r.stderr.strip()}"
+    else:
+        NET["message"] = None
+
+
+# ---- updates: signed tags from GitHub Releases ------------------------------
+
+SETTINGS = DATA / "settings.json"
+UPDATE = {"state": "idle", "latest": None, "available": False, "error": None}
+
+
+def load_settings():
+    s = {"auto_update": "daily", "last_check": 0}
+    try:
+        s.update(json.loads(SETTINGS.read_text()))
+    except (OSError, ValueError):
+        pass
+    return s
+
+
+def save_settings(s):
+    tmp = SETTINGS.with_suffix(".tmp")
+    tmp.write_text(json.dumps(s))
+    tmp.replace(SETTINGS)
+
+
+def vtuple(tag):
+    m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", str(tag))
+    return tuple(map(int, m.groups())) if m else None
+
+
+def git(*args, timeout=120):
+    return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True, timeout=timeout)
+
+
+def check_update():
+    s = load_settings()
+    s["last_check"] = time.time()
+    save_settings(s)
+    req = urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases/latest",
+                                 headers={"User-Agent": "simple-pod-updater", "Accept": "application/vnd.github+json"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            rel = json.load(r)
+    except urllib.error.HTTPError as e:  # 404: nothing released yet
+        UPDATE.update(state="idle", available=False, error=None if e.code == 404 else f"GitHub answered {e.code}; try again later.")
+        return UPDATE
+    except (OSError, ValueError):
+        UPDATE.update(state="offline", error="Can't reach GitHub. Connect Simple Pod to Wi-Fi with internet.")
+        return UPDATE
+    tag = str(rel.get("tag_name", ""))
+    UPDATE.update(state="idle", error=None, available=bool(vtuple(tag) and vtuple(tag) > vtuple(VERSION)),
+                  latest={"tag": tag, "name": rel.get("name") or tag, "notes": str(rel.get("body") or "")[:4000],
+                          "url": rel.get("html_url")})
+    return UPDATE
+
+
+def install_update(tag):
+    """Fetch a release tag, check it's signed by the release key, and fast-forward to it."""
+    if not vtuple(tag) or vtuple(tag) <= vtuple(VERSION):
+        raise ValueError("There's nothing newer to install.")
+    if not (ROOT / ".git").exists():
+        raise RuntimeError("Updates need a git clone of Simple Pod (see the README).")
+    if git("status", "--porcelain", "--untracked-files=no").stdout.strip():
+        raise RuntimeError("This copy has local changes, so it isn't updated automatically.")
+    ref = f"refs/tags/{tag}"
+    if git("fetch", "--quiet", "--no-tags", "origin", f"+{ref}:{ref}").returncode:
+        raise RuntimeError("Couldn't download the update.")
+    # The trusted key comes from the version running now, never from the download.
+    signers = ROOT / "release-signers"
+    verified = git("-c", f"gpg.ssh.allowedSignersFile={signers}", "verify-tag", ref).returncode == 0
+    named = re.search(rf"^tag {re.escape(tag)}$", git("cat-file", "tag", ref).stdout, re.M)  # no replayed old tags
+    if not (verified and named):
+        git("tag", "-d", tag)
+        raise RuntimeError(f"{tag} isn't signed with the Simple Pod release key, so it wasn't installed.")
+    old = git("rev-parse", "HEAD").stdout.strip()
+    new = git("rev-parse", f"{ref}^{{commit}}").stdout.strip()
+    if git("merge-base", "--is-ancestor", old, new).returncode:
+        raise RuntimeError("This copy's history differs from the release; update it with git.")
+    on_branch = git("symbolic-ref", "-q", "HEAD").returncode == 0
+    r = git("merge", "--ff-only", "--quiet", new) if on_branch else git("checkout", "--quiet", "--detach", new)
+    if r.returncode:
+        raise RuntimeError(f"Couldn't switch to {tag}: {r.stderr.strip()}")
+    shutil.rmtree(ROOT / "__pycache__", ignore_errors=True)  # same size + same-second mtime reuses stale bytecode
+    if git("diff", "--quiet", old, new, "--", "scripts/install.sh").returncode:
+        subprocess.run([str(ROOT / "scripts" / "install.sh")], check=True, env={**os.environ, "VOICES": " ".join(voices())})
+
+
+def restart_when_idle():
+    while busy():
+        time.sleep(10)
+    if ALIAS:
+        ALIAS.terminate()
+    os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
+
+
+def run_update(tag):
+    UPDATE.update(state="installing", error=None)
+    try:
+        install_update(tag)
+    except Exception as e:
+        UPDATE.update(state="idle", error=str(e))
+        return
+    UPDATE.update(state="restarting")
+    restart_when_idle()
+
+
+def updater():
+    time.sleep(300)  # let the device settle after boot
+    while True:
+        s = load_settings()
+        period = {"daily": 86400, "weekly": 7 * 86400}.get(s["auto_update"])
+        if period and time.time() - s["last_check"] >= period and UPDATE["state"] == "idle":
+            if check_update()["available"]:
+                run_update(UPDATE["latest"]["tag"])
+        time.sleep(3600)
 
 
 # ---- HTTP -----------------------------------------------------------------
@@ -349,20 +709,48 @@ def urls():
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/app.css": ("app.css", "text/css"),
           "/app.js": ("app.js", "text/javascript"), "/icon.svg": ("icon.svg", "image/svg+xml"),
           "/inter.woff2": ("inter.woff2", "font/woff2")}
-AUDIO = re.compile(r"/api/podcasts/([0-9a-f]{12})/audio")
-POD = re.compile(r"/api/podcasts/([0-9a-f]{12})")
+PUBLIC = set(STATIC) | {"/ca.crt", "/api/session", "/api/login"}
+ID = "([0-9a-f]{12})"
+
+
+class Fail(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
 
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = 60
+    server_version = "SimplePod"
+    sys_version = ""
+    ROUTES = [  # (method, path pattern, handler name)
+        ("GET", "/api/session", "get_session"), ("POST", "/api/login", "post_login"),
+        ("POST", "/api/logout", "post_logout"), ("GET", "/api/status", "get_status"),
+        ("GET", "/api/podcasts", "get_podcasts"), ("POST", "/api/podcasts", "post_podcast"),
+        ("GET", f"/api/podcasts/{ID}/audio", "get_audio"), ("DELETE", f"/api/podcasts/{ID}", "delete_podcast"),
+        ("POST", f"/api/podcasts/{ID}/bluetooth", "post_send"), ("POST", "/api/parse", "post_parse"),
+        ("POST", "/api/preview", "post_preview"), ("GET", "/api/settings", "get_settings"),
+        ("POST", "/api/settings", "post_settings"), ("POST", "/api/code", "post_code"),
+        ("DELETE", "/api/sessions/([0-9a-f]{16})", "delete_session"), ("POST", "/api/update/check", "post_check"),
+        ("POST", "/api/update/install", "post_install"), ("GET", "/api/wifi/scan", "get_scan"),
+        ("POST", "/api/wifi", "post_wifi"), ("POST", "/api/bluetooth/pair", "post_pair"),
+        ("GET", "/api/bluetooth/devices", "get_devices"),
+        ("DELETE", f"/api/bluetooth/devices/({ADDR.pattern})", "delete_device"),
+    ]
+
     def log_message(self, fmt, *args):
-        if not self.path.startswith("/api/podcasts") or self.command != "GET":  # skip polling noise
+        if self.command != "GET" or not self.path.startswith("/api/"):  # skip polling noise
             super().log_message(fmt, *args)
 
-    def send_json(self, obj, code=200):
+    # -- plumbing --
+    def send_json(self, obj, code=200, headers=()):
         body = json.dumps(obj).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in headers:
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
@@ -405,93 +793,293 @@ class Handler(BaseHTTPRequestHandler):
                 while left > 0 and (chunk := f.read(min(65536, left))):
                     self.wfile.write(chunk)
                     left -= len(chunk)
-            except ConnectionError:
+            except (ConnectionError, TimeoutError):
                 pass  # the player seeked or closed
+
+    def is_local(self):
+        """This computer's own browser: a loopback peer with a loopback Host (which blocks DNS rebinding)."""
+        host = re.sub(r":\d+$", "", self.headers.get("Host") or "")
+        return ipaddress.ip_address(self.client_address[0]).is_loopback and host in LOCAL_HOSTS
+
+    def session_id(self):
+        cookie = http.cookies.SimpleCookie()
+        try:
+            cookie.load(self.headers.get("Cookie") or "")
+        except http.cookies.CookieError:
+            return None
+        if COOKIE not in cookie:
+            return None
+        sid = token_id(cookie[COOKIE].value)
+        with AUTH_LOCK:
+            s = load_secrets()
+            if sid not in s["sessions"]:
+                return None
+            if time.time() - s["sessions"][sid]["seen"] > 600:
+                s["sessions"][sid]["seen"] = time.time()
+                save_secrets(s)
+        return sid
 
     def do_GET(self):
         url = urlparse(self.path)
-        if url.path in STATIC:
+        tls = isinstance(self.connection, ssl.SSLSocket)
+        local = self.is_local()
+        if not tls and not local:  # everyone but this computer gets HTTPS
+            host = re.sub(r":\d+$", "", self.headers.get("Host") or f"{NAME}.local")
+            port = "" if HTTPS_PORT == 443 else f":{HTTPS_PORT}"
+            self.send_response(308)
+            self.send_header("Location", f"https://{host}{port}{self.path}")
+            self.send_header("Content-Length", "0")
+            return self.end_headers()
+        if self.command == "GET" and url.path in STATIC:
             name, ctype = STATIC[url.path]
             return self.send_file(WEB / name, ctype)
-        if url.path == "/api/status":
-            installed = voices()
-            return self.send_json({"voices": list(installed.values()), "defaults": default_voices(installed),
-                                   "urls": urls(), "format": "mp3" if FFMPEG else "wav", "bluetooth": BLUETOOTH})
-        if url.path == "/api/podcasts":
-            return self.send_json(list_meta())
-        if m := AUDIO.fullmatch(url.path):
-            meta = next((x for x in list_meta() if x["id"] == m[1] and x["file"]), None)
-            if not meta:
-                return self.send_json({"error": "Not found"}, 404)
-            ext = meta["file"].rsplit(".", 1)[1]
-            name = None
-            if "download" in parse_qs(url.query):
-                name = (re.sub(r"[^A-Za-z0-9 ._-]+", "", meta["title"]).strip() or "podcast") + f".{ext}"  # headers are latin-1
-            return self.send_file(PODS / meta["file"], "audio/mpeg" if ext == "mp3" else "audio/wav", name)
-        self.send_json({"error": "Not found"}, 404)
-
-    def do_POST(self):
+        if self.command == "GET" and url.path == "/ca.crt":
+            return self.send_file(TLS / "ca.crt", "application/x-x509-ca-cert", "simple-pod-ca.crt")
+        if url.path not in PUBLIC and not (local or self.session_id()):
+            return self.send_json({"error": "Sign in with the access code."}, 401)
+        if self.command == "POST" and not (self.headers.get("Content-Type") or "").startswith("application/json"):
+            return self.send_json({"error": "Expected JSON."}, 415)  # stops cross-site form posts
+        self.url, self.tls, self.local = url, tls, local
         try:
-            data = self.read_json()
-            if self.path == "/api/parse":
-                speakers, turns = parse(str(data.get("transcript", "")))
-                words = collections.Counter()
-                for t in turns:
-                    words[t["speaker"]] += len(t["text"].split())
-                first = {}
-                for t in turns:
-                    first.setdefault(t["speaker"], t["text"])
-                return self.send_json({"speakers": [{"name": s, "turns": sum(t["speaker"] == s for t in turns),
-                                                     "words": words[s], "sample": first[s][:200]} for s in speakers],
-                                       "turns": len(turns), "minutes": round(sum(words.values()) / 155, 1)})
-            if self.path == "/api/podcasts":
-                m = create_job(data.get("title"), str(data.get("transcript", "")), data.get("voices"),
-                               data.get("length_scale", 1.0), data.get("pause_ms", 350))
-                return self.send_json(m, 201)
-            if self.path == "/api/preview":
-                vid = str(data.get("voice", ""))
-                if vid not in voices():
-                    raise ValueError("Unknown voice.")
-                text = str(data.get("text") or "Hi there, welcome to the show. This is how I sound.")[:300]
-                pcm = speak(vid, text, float(data.get("length_scale", 1.0)))
-                buf = io.BytesIO()
-                with wave.open(buf, "wb") as w:
-                    w.setnchannels(1), w.setsampwidth(2), w.setframerate(voices()[vid]["rate"])
-                    w.writeframes(pcm)
-                body = buf.getvalue()
-                self.send_response(200)
-                self.send_header("Content-Type", "audio/wav")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                return self.wfile.write(body)
+            for method, pattern, name in self.ROUTES:
+                if method == self.command and (m := re.fullmatch(pattern, url.path)):
+                    return getattr(self, name)(*m.groups())
             self.send_json({"error": "Not found"}, 404)
-        except (ValueError, TypeError) as e:
+        except Fail as e:
+            self.send_json({"error": str(e)}, e.code)
+        except (ValueError, TypeError, RuntimeError, KeyError) as e:
             self.send_json({"error": str(e)}, 400)
+        except subprocess.TimeoutExpired:
+            self.send_json({"error": "The device took too long to answer."}, 504)
 
-    def do_DELETE(self):
-        if m := POD.fullmatch(urlparse(self.path).path):
-            delete_job(m[1])
-            return self.send_json({"ok": True})
-        self.send_json({"error": "Not found"}, 404)
+    do_POST = do_DELETE = do_GET
+
+    # -- access --
+    def get_session(self):
+        self.send_json({"authed": self.local or bool(self.session_id()), "local": self.local, "version": VERSION})
+
+    def post_login(self):
+        data = self.read_json()
+        try:
+            token = login(self.client_address[0], data.get("code", ""), self.headers.get("User-Agent") or "")
+        except PermissionError as e:
+            raise Fail(429, str(e))
+        except ValueError as e:
+            raise Fail(401, str(e))
+        cookie = f"{COOKIE}={token}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict" + ("; Secure" if self.tls else "")
+        self.send_json({"ok": True}, headers=[("Set-Cookie", cookie)])
+
+    def post_logout(self):
+        if sid := self.session_id():
+            with AUTH_LOCK:
+                s = load_secrets()
+                s["sessions"].pop(sid, None)
+                save_secrets(s)
+        self.send_json({"ok": True}, headers=[("Set-Cookie", f"{COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict")])
+
+    # -- podcasts --
+    def get_status(self):
+        installed = voices()
+        self.send_json({"voices": list(installed.values()), "defaults": default_voices(installed), "urls": urls(),
+                        "format": "mp3" if FFMPEG else "wav", "bluetooth": BLUETOOTH, "version": VERSION})
+
+    def get_podcasts(self):
+        self.send_json([{**m, "send": SENDS.get(m["id"])} for m in list_meta()])
+
+    def get_audio(self, pid):
+        meta = next((x for x in list_meta() if x["id"] == pid and x["file"]), None)
+        if not meta:
+            raise Fail(404, "Not found")
+        ext = meta["file"].rsplit(".", 1)[1]
+        name = f"{safe_name(meta['title'])}.{ext}" if "download" in parse_qs(self.url.query) else None
+        self.send_file(PODS / meta["file"], "audio/mpeg" if ext == "mp3" else "audio/wav", name)
+
+    def post_parse(self):
+        speakers, turns = parse(str(self.read_json().get("transcript", "")))
+        words, first = collections.Counter(), {}
+        for t in turns:
+            words[t["speaker"]] += len(t["text"].split())
+            first.setdefault(t["speaker"], t["text"])
+        self.send_json({"speakers": [{"name": s, "turns": sum(t["speaker"] == s for t in turns), "words": words[s],
+                                      "sample": first[s][:200]} for s in speakers],
+                        "turns": len(turns), "minutes": round(sum(words.values()) / 155, 1)})
+
+    def post_podcast(self):
+        data = self.read_json()
+        m = create_job(data.get("title"), str(data.get("transcript", "")), data.get("voices"),
+                       data.get("length_scale", 1.0), data.get("pause_ms", 350))
+        self.send_json(m, 201)
+
+    def post_preview(self):
+        data = self.read_json()
+        vid = str(data.get("voice", ""))
+        if vid not in voices():
+            raise ValueError("Unknown voice.")
+        text = str(data.get("text") or "Hi there, welcome to the show. This is how I sound.")[:300]
+        pcm = speak(vid, text, float(data.get("length_scale", 1.0)))
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as w:
+            w.setnchannels(1), w.setsampwidth(2), w.setframerate(voices()[vid]["rate"])
+            w.writeframes(pcm)
+        body = buf.getvalue()
+        self.send_response(200)
+        self.send_header("Content-Type", "audio/wav")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def delete_podcast(self, pid):
+        delete_job(pid)
+        self.send_json({"ok": True})
+
+    def post_send(self, pid):
+        addr = str(self.read_json().get("device", "")).upper()
+        if not BLUETOOTH:
+            raise Fail(404, "Bluetooth isn't set up on this device.")
+        if addr not in {d["address"].upper() for d in bt_devices()}:
+            raise ValueError("Pair that phone first (Settings → Bluetooth).")
+        if any(s["state"] == "sending" for s in SENDS.values()):
+            raise Fail(409, "Another Bluetooth transfer is still running.")
+        if not any(m["id"] == pid and m["file"] for m in list_meta()):
+            raise Fail(404, "That podcast isn't ready yet.")
+        SENDS[pid] = {"device": addr, "state": "sending", "sent": 0, "size": 0, "error": None}
+        threading.Thread(target=bt_send, args=(pid, addr), daemon=True).start()
+        self.send_json(SENDS[pid], 202)
+
+    # -- settings --
+    def get_settings(self):
+        s, sec, sid = load_settings(), load_secrets(), self.session_id()
+        bluetooth = None
+        if BLUETOOTH:
+            try:
+                devices, error = bt_devices(), None
+            except (RuntimeError, ValueError, subprocess.TimeoutExpired) as e:
+                devices, error = [], str(e)
+            bluetooth = {"name": BLUETOOTH, "devices": devices, "error": error,
+                         "pairing_left": max(0, int(PAIRING["until"] - time.time()))}
+        self.send_json({
+            "version": VERSION, "auto_update": s["auto_update"], "last_check": s["last_check"], "update": UPDATE,
+            "code": fmt_code(sec["code"]), "fingerprint": fingerprint(), "urls": urls(), "local": self.local,
+            "sessions": [{"id": k[:16], "name": v["name"], "created": v["created"], "seen": v["seen"],
+                          "current": k == sid} for k, v in sec["sessions"].items()],
+            "wifi": wifi_status() if MANAGE_WIFI else None, "bluetooth": bluetooth})
+
+    def post_settings(self):
+        data = self.read_json()
+        s = load_settings()
+        if data.get("auto_update") not in ("off", "daily", "weekly"):
+            raise ValueError("Automatic updates must be off, daily or weekly.")
+        s["auto_update"] = data["auto_update"]
+        save_settings(s)
+        self.send_json({"ok": True})
+
+    def post_code(self):
+        with AUTH_LOCK:
+            s = load_secrets()
+            s["code"] = new_code()
+            save_secrets(s)
+        self.send_json({"code": fmt_code(s["code"])})
+
+    def delete_session(self, short):
+        with AUTH_LOCK:
+            s = load_secrets()
+            s["sessions"] = {k: v for k, v in s["sessions"].items() if not k.startswith(short)}
+            save_secrets(s)
+        self.send_json({"ok": True})
+
+    def post_check(self):
+        if UPDATE["state"] not in ("idle", "offline"):
+            raise Fail(409, "An update is already being installed.")
+        self.send_json(check_update())
+
+    def post_install(self):
+        if not UPDATE["available"] or UPDATE["state"] != "idle":
+            raise Fail(409, "Check for updates first.")
+        threading.Thread(target=run_update, args=(UPDATE["latest"]["tag"],), daemon=True).start()
+        self.send_json({"ok": True}, 202)
+
+    def get_scan(self):
+        if not MANAGE_WIFI:
+            raise Fail(404, "This computer manages its own network.")
+        self.send_json(wifi_scan())
+
+    def post_wifi(self):
+        if not MANAGE_WIFI:
+            raise Fail(404, "This computer manages its own network.")
+        data = self.read_json()
+        if data.get("hotspot"):
+            threading.Thread(target=wifi_switch, daemon=True).start()
+            return self.send_json({"ok": True}, 202)
+        ssid, password = str(data.get("ssid", "")), str(data.get("password", ""))
+        if not 1 <= len(ssid.encode()) <= 32:
+            raise ValueError("Enter the network name.")
+        if password and not 8 <= len(password) <= 63:
+            raise ValueError("Wi-Fi passwords are 8 to 63 characters.")
+        threading.Thread(target=wifi_switch, args=(ssid, password), daemon=True).start()
+        self.send_json({"ok": True}, 202)
+
+    def post_pair(self):
+        if not BLUETOOTH:
+            raise Fail(404, "Bluetooth isn't set up on this device.")
+        bt("pair", "120")
+        PAIRING["until"] = time.time() + 120
+        self.send_json({"pairing_left": 120})
+
+    def get_devices(self):
+        self.send_json(bt_devices())
+
+    def delete_device(self, addr):
+        if not BLUETOOTH:
+            raise Fail(404, "Bluetooth isn't set up on this device.")
+        bt("remove", addr)
+        self.send_json({"ok": True})
+
+
+class TLSServer(ThreadingHTTPServer):
+    def __init__(self, addr, ctx):
+        super().__init__(addr, Handler)
+        self.ctx = ctx
+
+    def finish_request(self, request, client_address):
+        """Handshake in the request's own thread, so a slow or idle client can't stall accept()."""
+        request.settimeout(30)
+        try:
+            tls = self.ctx.wrap_socket(request, server_side=True)
+        except (ssl.SSLError, OSError):
+            return
+        try:
+            Handler(tls, client_address, self)
+        finally:
+            tls.close()
 
 
 def main():
     PODS.mkdir(parents=True, exist_ok=True)
     INBOX.mkdir(parents=True, exist_ok=True)
+    if "--code" in sys.argv:
+        return print(fmt_code(load_secrets()["code"]))
+    ctx = ensure_tls()
     resume_jobs()
-    threading.Thread(target=worker, daemon=True).start()
-    threading.Thread(target=watch_inbox, daemon=True).start()
+    for target in (worker, watch_inbox, updater):
+        threading.Thread(target=target, daemon=True).start()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # so `finally` stops the mDNS alias
-    alias = publish_alias(lan_ip())
-    server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
-    print("Simple Pod is running:\n  " + "\n  ".join([f"http://localhost:{PORT}"] + urls()), flush=True)
+    global ALIAS
+    ALIAS = publish_alias(lan_ip())
+    https = TLSServer(("0.0.0.0", HTTPS_PORT), ctx)
+    threading.Thread(target=https.serve_forever, daemon=True).start()
+    plain = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    print(f"Simple Pod {VERSION} is running.\n"
+          f"  On this computer:  http://localhost:{PORT}\n"
+          f"  On a phone:        {'  or  '.join(urls())}\n"
+          f"  Access code:       {fmt_code(load_secrets()['code'])}\n"
+          f"  Certificate:       SHA-256 {fingerprint()}", flush=True)
     try:
-        server.serve_forever()
+        plain.serve_forever()
     except (KeyboardInterrupt, SystemExit):
         pass
     finally:
-        if alias:
-            alias.terminate()
+        if ALIAS:
+            ALIAS.terminate()
 
 
 if __name__ == "__main__":

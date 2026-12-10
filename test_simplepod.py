@@ -1,5 +1,5 @@
 """Run: python3 test_simplepod.py — parser check against a transcript shaped like a real episode."""
-from simplepod import parse, speakable, split_phonemes
+from simplepod import fmt_code, norm_code, parse, safe_name, speakable, split_phonemes, terse, vtuple
 
 FIXTURE = """THE SHOW TITLE
 Subtitle line
@@ -45,4 +45,14 @@ assert pieces[0] == list("ab cd,"), pieces  # prefers punctuation over a word ga
 assert split_phonemes(list("x" * 20), 8) == [list("x" * 8), list("x" * 8), list("x" * 4)]
 assert speakable("That's $225,000. A $1 coin, $8.76 per hour, $2 million, $5.00, $0.002") == \
     "That's 225,000 dollars. A 1 dollar coin, 8 dollars and 76 cents per hour, 2 million dollars, 5 dollars, 0.002 dollars"
+# updates only move forward, and only to well-formed tags
+assert vtuple("v0.2.0") == (0, 2, 0) and vtuple("0.10.1") > vtuple("v0.9.9")
+assert vtuple("v1.0") is None and vtuple("v1.0.0-rc1") is None and vtuple(None) is None
+# nmcli -t escapes colons inside values
+assert terse(r"Cafe\: 2nd floor:82:WPA2", 3) == ["Cafe: 2nd floor", "82", "WPA2"]
+assert terse("wifi:connected", 3) == ["wifi", "connected", ""]
+# file names that are safe on a phone and in a latin-1 header
+assert safe_name("Kitchen Science: Ep. 1 — “Heat”/Cold") == "Kitchen Science Ep. 1 HeatCold"
+assert safe_name("../../") == "podcast" and safe_name(".hidden.") == "hidden" and safe_name("¿?") == "podcast"
+assert norm_code(" abcd-2345 ") == "ABCD2345" and fmt_code("ABCD2345") == "ABCD-2345"
 print("ok")

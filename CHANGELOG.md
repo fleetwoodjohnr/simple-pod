@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0 (2026-12-09)
+
+- Get a finished MP3 onto a phone: **Download** from the phone's browser, or (Pi) send it over Bluetooth to a paired phone, with progress.
+- Encrypted connection: phones use HTTPS with a certificate from Simple Pod's own local authority, which you can install from Settings. Sign in once with an access code; sign devices out from Settings.
+- Settings page: updates, network, Bluetooth, security and theme.
+- Updates from GitHub Releases, by hand or daily/weekly. Only release tags signed with the Simple Pod key are installed; Simple Pod restarts once nothing is generating.
+- Pi: switch between your Wi-Fi and the Simple Pod hotspot from Settings; the hotspot comes back if joining fails.
+- Pi: Bluetooth pairing is closed until you open a 2-minute window in Settings, and only paired devices can send transcripts. (0.1.0 accepted anyone nearby.) Re-run `scripts/pi-setup.sh` after updating from 0.1.0.
+
 ## 0.1.0 (2026-12-09)
 
 - First version: paste, open or drop a two-speaker transcript, pick a Piper voice per speaker, and get an MP3 (WAV without ffmpeg). Runs offline on a laptop or a Raspberry Pi Zero 2 W, from any browser at simple-pod.local.

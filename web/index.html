@@ -19,6 +19,7 @@
     <div class="spacer"></div>
     <span class="save-status" id="queue-status" aria-live="polite"></span>
     <button class="icon-btn" id="theme" type="button"></button>
+    <button class="icon-btn" id="settings-btn" type="button" title="Settings" aria-label="Settings" data-icon="settings"></button>
   </header>
 
   <div class="shell">
@@ -56,7 +57,7 @@
       </section>
 
       <section class="page" id="player" hidden>
-        <button class="btn ghost sm back" id="back" type="button" data-icon="back">New podcast</button>
+        <button class="btn ghost sm back" type="button" data-icon="back" data-home>New podcast</button>
         <div class="card">
           <h1 id="p-title"></h1>
           <p class="sub" id="p-meta"></p>
@@ -69,6 +70,44 @@
           <div class="row actions">
             <a class="btn primary" id="p-download" data-icon="download" hidden>Download</a>
             <button class="btn ghost danger-text" id="p-delete" type="button" data-icon="trash">Delete</button>
+          </div>
+        </div>
+        <div class="card" id="p-send" hidden>
+          <h2 class="card-title" data-icon="phone">Send to a phone</h2>
+          <p class="hint">Opened this page on your phone? <b>Download</b> saves the MP3 straight to it, over the encrypted connection.</p>
+          <div id="p-bt"></div>
+        </div>
+      </section>
+
+      <section class="page settings" id="settings" hidden>
+        <button class="btn ghost sm back" type="button" data-icon="back" data-home>Back</button>
+        <h1>Settings</h1>
+
+        <div class="card">
+          <h2 class="card-title" data-icon="refresh">Updates</h2>
+          <div class="set-body" id="s-updates"></div>
+        </div>
+        <div class="card">
+          <h2 class="card-title" data-icon="wifi">Network</h2>
+          <div class="set-body" id="s-network"></div>
+        </div>
+        <div class="card">
+          <h2 class="card-title" data-icon="bluetooth">Bluetooth</h2>
+          <div class="set-body" id="s-bluetooth"></div>
+        </div>
+        <div class="card">
+          <h2 class="card-title" data-icon="lock">Security</h2>
+          <div class="set-body" id="s-security"></div>
+        </div>
+        <div class="card">
+          <h2 class="card-title" data-icon="sun">Appearance</h2>
+          <div class="set-row">
+            <div><b>Theme</b></div>
+            <div class="segmented" role="radiogroup" aria-label="Theme" id="s-theme">
+              <button type="button" role="radio" data-theme="system">System</button>
+              <button type="button" role="radio" data-theme="light">Light</button>
+              <button type="button" role="radio" data-theme="dark">Dark</button>
+            </div>
           </div>
         </div>
       </section>
@@ -96,8 +135,22 @@
     <span id="sb-engine"></span>
     <span id="sb-bt"></span>
     <span class="spacer"></span>
-    <span>Works offline</span>
+    <span id="sb-version">Works offline</span>
   </footer>
+
+  <div class="login" id="login" hidden>
+    <form class="login-card" id="login-form">
+      <img class="login-logo" src="/icon.svg" alt="">
+      <h1>Simple Pod</h1>
+      <p class="sub">Enter the access code to use Simple Pod from this device.</p>
+      <input class="input code-input" id="code" required autocomplete="one-time-code" autocapitalize="characters"
+        spellcheck="false" placeholder="XXXX-XXXX" aria-label="Access code" aria-describedby="login-error">
+      <p class="error-text" id="login-error" aria-live="polite"></p>
+      <button class="btn primary lg" type="submit">Sign in</button>
+      <p class="hint">The code is printed where Simple Pod was started. On a Raspberry Pi, run
+        <code>.venv/bin/python simplepod.py --code</code> in the simple-pod folder.</p>
+    </form>
+  </div>
 
   <div id="toasts" aria-live="polite"></div>
   <script src="/app.js"></script>

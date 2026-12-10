@@ -15,6 +15,13 @@ const ICONS = {
   back: '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
   alert: '<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>',
+  settings: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+  phone: '<rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/>',
+  refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+  wifi: '<path d="M12 20h.01"/><path d="M2 8.82a15 15 0 0 1 20 0"/><path d="M5 12.86a10 10 0 0 1 14 0"/><path d="M8.5 16.43a5 5 0 0 1 7 0"/>',
+  bluetooth: '<path d="m7 7 10 10-5 5V2l5 5L7 17"/>',
+  lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
 };
 const icon = (n) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n]}</svg>`;
 document.querySelectorAll('[data-icon]').forEach((el) => el.insertAdjacentHTML('afterbegin', icon(el.dataset.icon)));
@@ -22,6 +29,10 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&
 
 async function api(path, body, method = body ? 'POST' : 'GET') {
   const res = await fetch(path, { method, headers: { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) });
+  if (res.status === 401 && path !== '/api/login') {
+    showLogin();
+    throw new Error('Sign in with the access code.');
+  }
   if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
   return res;
 }
@@ -44,7 +55,10 @@ const fmtClock = (sec) => {
   const s = Math.round(sec), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = String(s % 60).padStart(2, '0');
   return h ? `${h}:${String(m).padStart(2, '0')}:${r}` : `${m}:${r}`;
 };
+const fmtWhen = (t) => new Date(t * 1000).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const pct = (m) => (m.total ? Math.floor((100 * m.done) / m.total) : 0);
+const segmented = (name, value, opts) =>
+  `<div class="segmented" role="radiogroup">${opts.map(([v, label]) => `<button type="button" role="radio" aria-checked="${v === value}" data-${name}="${v}">${label}</button>`).join('')}</div>`;
 
 // ---- theme: system → light → dark ----
 const media = matchMedia('(prefers-color-scheme: dark)');
@@ -54,11 +68,16 @@ function applyTheme() {
   $('#theme').innerHTML = icon({ system: 'monitor', light: 'sun', dark: 'moon' }[t]);
   $('#theme').title = `Theme: ${t} (click to change)`;
   $('#theme').setAttribute('aria-label', $('#theme').title);
+  document.querySelectorAll('#s-theme [data-theme]').forEach((b) => b.setAttribute('aria-checked', b.dataset.theme === t));
 }
 $('#theme').onclick = () => {
   const order = ['system', 'light', 'dark'];
   localStorage.theme = order[(order.indexOf(localStorage.theme || 'system') + 1) % 3];
   applyTheme();
+};
+$('#s-theme').onclick = (e) => {
+  const b = e.target.closest('[data-theme]');
+  if (b) (localStorage.theme = b.dataset.theme), applyTheme();
 };
 media.addEventListener('change', applyTheme);
 applyTheme();
@@ -66,8 +85,40 @@ applyTheme();
 const hour = new Date().getHours();
 $('#greeting').textContent = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
 
+// ---- sign in ----
+function showLogin() {
+  if (!$('#login').hidden) return;
+  $('#login').hidden = false;
+  $('#code').focus();
+}
+$('#login-form').onsubmit = async (e) => {
+  e.preventDefault();
+  $('#login-error').textContent = '';
+  try {
+    await api('/api/login', { code: $('#code').value });
+    $('#login').hidden = true;
+    $('#code').value = '';
+    start();
+  } catch (err) {
+    $('#login-error').textContent = err.message;
+  }
+};
+
+// ---- views ----
+function setView(v) {
+  document.body.dataset.view = v;
+  $('#editor').hidden = v !== 'edit';
+  $('#player').hidden = v !== 'play';
+  $('#settings').hidden = v !== 'settings';
+  if (v !== 'play') $('#p-audio').pause();
+  if (v !== 'settings') clearTimeout(settingsTimer);
+  renderLibrary();
+  window.scrollTo(0, 0); // phones: the library sits below the page
+}
+
 // ---- editor ----
 let status = { voices: [], defaults: [], urls: [] };
+let session = { local: false };
 let speakers = [];
 const choice = {}; // speaker name → voice id
 const lengthScale = () => 1 / Number($('#speed').value);
@@ -242,14 +293,66 @@ function renderPlayer() {
   $('#p-error').textContent = m.error || '';
   const audio = $('#p-audio');
   const ready = m.status === 'done';
-  audio.hidden = $('#p-download').hidden = !ready;
+  audio.hidden = $('#p-download').hidden = $('#p-send').hidden = !ready;
   if (ready && audio.dataset.id !== m.id) {
     audio.dataset.id = m.id;
     audio.src = `/api/podcasts/${m.id}/audio`;
     $('#p-download').href = `/api/podcasts/${m.id}/audio?download=1`;
   }
   $('#p-delete').lastChild.textContent = active ? 'Cancel and delete' : 'Delete';
+  renderSendProgress(m.send);
 }
+
+// "Send to a phone": Download covers any phone that opened this page; Bluetooth (Pi) pushes to a paired one.
+async function renderSend() {
+  const box = $('#p-bt');
+  if (!status.bluetooth) {
+    box.innerHTML = session.local
+      ? `<p class="hint">To get it onto a phone on the same Wi-Fi, open <b>${esc(status.urls[0])}</b> there, sign in with the access code from Settings, and tap Download.</p>`
+      : '';
+    return;
+  }
+  let devices;
+  try {
+    devices = await getJSON('/api/bluetooth/devices');
+  } catch (e) {
+    box.innerHTML = `<p class="error-text">${esc(e.message)}</p>`;
+    return;
+  }
+  box.innerHTML = devices.length
+    ? `<div class="set-form">
+        <label class="field"><span class="field-label">Send over Bluetooth to</span>
+          <select class="input" id="bt-device">${devices.map((d) => `<option value="${esc(d.address)}">${esc(d.name)}</option>`).join('')}</select></label>
+        <button class="btn secondary" type="button" id="bt-send">${icon('bluetooth')}Send</button>
+      </div>
+      <div id="bt-progress" aria-live="polite"></div>
+      <p class="hint">Your phone asks you to accept the file. iPhones can’t receive files over Bluetooth, so use Download on an iPhone.</p>`
+    : `<p class="hint">To send over Bluetooth, first pair your phone in <a href="#" data-open-settings>Settings → Bluetooth</a>. iPhones can’t receive files over Bluetooth, so use Download on an iPhone.</p>`;
+  renderPlayer();
+}
+
+function renderSendProgress(send) {
+  const box = $('#bt-progress');
+  if (!box) return;
+  $('#bt-send').disabled = send?.state === 'sending';
+  if (!send) return (box.innerHTML = '');
+  const p = send.size ? Math.floor((100 * send.sent) / send.size) : 0;
+  box.innerHTML =
+    send.state === 'sending' ? `<div class="progress"><div class="bar"><i style="width:${p}%"></i></div><p class="hint">Sending… ${p}%</p></div>`
+      : send.state === 'done' ? `<p class="hint">${icon('check')} Sent.</p>`
+        : `<p class="error-text">${esc(send.error || 'The transfer failed.')}</p>`;
+}
+
+$('#p-bt').addEventListener('click', async (e) => {
+  if (e.target.closest('#bt-send')) {
+    try {
+      await api(`/api/podcasts/${selected}/bluetooth`, { device: $('#bt-device').value });
+      await refresh();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  }
+});
 
 function select(id) {
   if (selected !== id) {
@@ -257,29 +360,25 @@ function select(id) {
     audio.pause();
     audio.removeAttribute('src');
     delete audio.dataset.id;
+    $('#p-bt').innerHTML = '';
   }
   selected = id;
-  document.body.dataset.view = 'play';
-  $('#editor').hidden = true;
-  $('#player').hidden = false;
-  renderLibrary();
+  setView('play');
   renderPlayer();
-  window.scrollTo(0, 0); // phones: the library sits below the player
+  renderSend();
 }
 
 function showEditor() {
   selected = null;
-  $('#p-audio').pause();
-  document.body.dataset.view = 'edit';
-  $('#editor').hidden = false;
-  $('#player').hidden = true;
-  renderLibrary();
+  setView('edit');
 }
 
-$('#back').onclick = $('#new').onclick = $('#home-tab').onclick = () => {
-  showEditor();
-  $('#transcript').focus();
-};
+document.querySelectorAll('[data-home], #new, #home-tab').forEach((b) =>
+  b.addEventListener('click', () => {
+    showEditor();
+    $('#transcript').focus();
+  }),
+);
 
 $('#p-delete').onclick = async () => {
   const m = pods.find((p) => p.id === selected);
@@ -296,16 +395,237 @@ async function refresh() {
   if (selected) renderPlayer();
 }
 
-async function init() {
+// ---- settings ----
+let settings = null;
+let settingsTimer;
+let scan = null; // Wi-Fi networks in range, after Scan
+let netNotice = '';
+
+async function openSettings() {
+  selected = null;
+  setView('settings');
+  await loadSettings();
+}
+$('#settings-btn').onclick = () => (document.body.dataset.view === 'settings' ? showEditor() : openSettings());
+document.addEventListener('click', (e) => {
+  if (e.target.closest('[data-open-settings]')) e.preventDefault(), openSettings();
+});
+
+async function loadSettings() {
+  clearTimeout(settingsTimer);
+  try {
+    settings = await getJSON('/api/settings');
+    renderSettings();
+  } catch (e) {
+    return toast(e.message, 'error');
+  }
+  if (settings.bluetooth?.pairing_left > 0 && document.body.dataset.view === 'settings') settingsTimer = setTimeout(loadSettings, 3000);
+}
+
+function renderSettings() {
+  const s = settings;
+  $('#s-updates').innerHTML = renderUpdates(s);
+  $('#s-network').innerHTML = renderNetwork(s);
+  $('#s-bluetooth').innerHTML = renderBluetooth(s);
+  $('#s-security').innerHTML = renderSecurity(s);
+}
+
+function renderUpdates(s) {
+  const u = s.update;
+  const working = u.state === 'installing' || u.state === 'restarting';
+  let html = `<div class="set-row"><div><b>Simple Pod ${esc(s.version)}</b>
+      <p class="hint">${s.last_check ? `Last checked ${fmtWhen(s.last_check)}` : 'Not checked yet'}</p></div>
+    <button class="btn secondary sm" type="button" data-action="check"${working ? ' disabled' : ''}>Check now</button></div>`;
+  if (u.state === 'installing') html += '<p class="hint">Downloading and checking the update…</p>';
+  else if (u.state === 'restarting') html += '<p class="hint">Installed. Restarting as soon as nothing is generating or sending…</p>';
+  else if (u.available)
+    html += `<div class="set-row"><div><b>${esc(u.latest.name)} is available</b></div>
+      <button class="btn primary sm" type="button" data-action="install">Install and restart</button></div>
+      ${u.latest.notes ? `<div class="notes">${esc(u.latest.notes)}</div>` : ''}`;
+  else if (u.latest && !u.error) html += '<p class="hint">You’re up to date.</p>';
+  if (u.error) html += `<p class="error-text">${esc(u.error)}</p>`;
+  html += `<div class="set-row"><div><b>Automatic updates</b>
+      <p class="hint">Installs signed releases from GitHub when nothing is generating. Needs Wi-Fi with internet.</p></div>
+    ${segmented('auto', s.auto_update, [['off', 'Off'], ['daily', 'Daily'], ['weekly', 'Weekly']])}</div>`;
+  return html;
+}
+
+function renderNetwork(s) {
+  if (!s.wifi)
+    return `<p class="hint">This computer manages its own Wi-Fi. Phones on the same network can open Simple Pod at:</p>
+      <ul class="set-list">${s.urls.map((u) => `<li><span class="grow">${esc(u)}</span></li>`).join('')}</ul>`;
+  const w = s.wifi;
+  const pill = w.mode === 'hotspot' ? '<span class="pill on">Hotspot on</span>'
+    : w.mode === 'wifi' ? `<span class="pill on">Connected to ${esc(w.ssid)}</span>` : '<span class="pill">Not connected</span>';
+  let html = `<div class="set-row"><div>${pill}</div>${w.mode === 'hotspot' ? ''
+    : '<button class="btn secondary sm" type="button" data-action="hotspot">Switch to hotspot</button>'}</div>`;
+  if (netNotice) html += `<p class="hint"><b>${esc(netNotice)}</b></p>`;
+  if (w.message) html += `<p class="error-text">${esc(w.message)}</p>`;
+  if (w.saved.length)
+    html += `<ul class="set-list">${w.saved.map((n) => `<li>${icon('wifi')}<span class="grow">${esc(n)}</span>${
+      n === w.ssid ? '<span class="pill">Connected</span>' : `<button class="btn ghost sm" type="button" data-join="${esc(n)}">Connect</button>`}</li>`).join('')}</ul>`;
+  html += `<form class="set-form" id="wifi-form">
+      <label class="field"><span class="field-label">Network name</span><input class="input" name="ssid" required maxlength="32" autocomplete="off"></label>
+      <label class="field"><span class="field-label">Password</span><input class="input" name="password" type="password" autocomplete="off" placeholder="Leave empty if open"></label>
+      <button class="btn primary" type="submit">Join</button>
+      <button class="btn ghost" type="button" data-action="scan">Scan</button>
+    </form>`;
+  if (scan)
+    html += scan.length
+      ? `<ul class="set-list">${scan.map((n) => `<li>${icon(n.secure ? 'lock' : 'wifi')}<span class="grow">${esc(n.ssid)}</span><span class="hint">${n.signal}%</span>
+          <button class="btn ghost sm" type="button" data-pick="${esc(n.ssid)}">Use</button></li>`).join('')}</ul>`
+      : '<p class="hint">No networks found.</p>';
+  html += `<div class="set-row"><div><b>Hotspot</b><p class="hint">Wi-Fi network “Simple Pod”. On it, open https://10.42.0.1</p></div>
+    ${w.hotspot_password ? `<span class="hint">Password <span class="mono">${esc(w.hotspot_password)}</span></span>` : ''}</div>`;
+  html += '<p class="hint">Switching drops this page’s connection. Afterwards, join the same network on your phone and open https://simple-pod.local. If joining fails, the hotspot comes back by itself.</p>';
+  return html;
+}
+
+function renderBluetooth(s) {
+  if (!s.bluetooth)
+    return '<p class="hint">Bluetooth transfers are part of the Raspberry Pi setup. Here, use Download on a podcast, or open Simple Pod on your phone and download it there.</p>';
+  const b = s.bluetooth;
+  let html = b.devices.length
+    ? `<ul class="set-list">${b.devices.map((d) => `<li>${icon('phone')}<span class="grow">${esc(d.name)} <span class="mono">${esc(d.address)}</span></span>
+        <button class="icon-btn" type="button" data-forget="${esc(d.address)}" title="Forget" aria-label="Forget ${esc(d.name)}">${icon('x')}</button></li>`).join('')}</ul>`
+    : '<p class="hint">No phones paired yet.</p>';
+  html += b.pairing_left > 0
+    ? `<p class="hint" aria-live="polite"><b>Pairing is open for ${b.pairing_left} s.</b> On your phone, open Bluetooth settings and choose “${esc(b.name)}”.</p>`
+    : `<div class="set-row"><div><b>Pair a phone</b><p class="hint">Opens pairing for 2 minutes. Only paired phones can send or receive files.</p></div>
+        <button class="btn secondary sm" type="button" data-action="pair">Pair a phone</button></div>`;
+  if (b.error) html += `<p class="error-text">${esc(b.error)}</p>`;
+  html += '<p class="hint">Send a transcript from a paired Android phone: share a .txt file → Bluetooth → Simple Pod. iPhones can’t send or receive files over Bluetooth; use this page instead.</p>';
+  return html;
+}
+
+function renderSecurity(s) {
+  const others = s.sessions.length
+    ? `<ul class="set-list">${s.sessions.map((x) => `<li>${icon(x.name.includes('iPhone') || x.name.includes('Android') ? 'phone' : 'monitor')}
+        <span class="grow">${esc(x.name)}${x.current ? ' <span class="pill on">This device</span>' : ''}<br><span class="hint">Last used ${fmtWhen(x.seen)}</span></span>
+        <button class="btn ghost sm" type="button" data-signout="${esc(x.id)}"${x.current ? ' data-current' : ''}>Sign out</button></li>`).join('')}</ul>`
+    : '<p class="hint">No devices are signed in.</p>';
+  return `<div class="set-row"><div><b>Access code</b><p class="hint">Other devices sign in with this code once.</p></div><span class="code">${esc(s.code)}</span></div>
+    <div class="set-row"><div><b>Change the code</b><p class="hint">Devices already signed in stay signed in until you sign them out.</p></div>
+      <button class="btn secondary sm" type="button" data-action="rotate">New code</button></div>
+    <div><b>Signed-in devices</b></div>${others}
+    <div class="set-row"><div><b>Certificate</b><p class="hint">Everything between your phone and Simple Pod is encrypted (HTTPS).
+      Browsers warn about it until you install Simple Pod’s certificate on the phone.</p></div>
+      <a class="btn secondary sm" href="/ca.crt" download="simple-pod-ca.crt">${icon('download')}Download</a></div>
+    <details><summary>How to install the certificate</summary><ol class="steps">
+      <li><b>iPhone or iPad:</b> download it, then Settings → General → VPN &amp; Device Management → Simple Pod local CA → Install. Then Settings → General → About → Certificate Trust Settings → turn on Simple Pod local CA.</li>
+      <li><b>Android:</b> download it, then Settings → Security → Encryption &amp; credentials → Install a certificate → CA certificate. (Names vary; search Settings for “CA certificate”.)</li>
+      <li><b>Firefox:</b> Settings → Privacy &amp; Security → View Certificates → Authorities → Import.</li>
+    </ol></details>
+    <p class="hint">Before trusting it, check the fingerprint matches the one Simple Pod printed when it started:</p>
+    <p class="mono">SHA-256 ${esc(s.fingerprint)}</p>`;
+}
+
+$('#settings').addEventListener('click', async (e) => {
+  const t = e.target.closest('button');
+  if (!t || t.closest('#s-theme')) return;
+  const run = async (fn, done) => {
+    t.disabled = true;
+    try {
+      const r = await fn();
+      if (done) toast(done);
+      return r;
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      t.disabled = false;
+    }
+  };
+  const a = t.dataset;
+  if (a.auto) await run(() => api('/api/settings', { auto_update: a.auto }), `Automatic updates: ${t.textContent.toLowerCase()}`);
+  else if (a.action === 'check') {
+    await run(() => api('/api/update/check', {}));
+  } else if (a.action === 'install') {
+    if (!confirm('Install the update? Simple Pod restarts when nothing is generating.')) return;
+    if (await run(() => api('/api/update/install', {}))) waitForUpdate();
+  } else if (a.action === 'rotate') {
+    if (!confirm('Make a new access code? The old one stops working.')) return;
+    await run(() => api('/api/code', {}), 'New access code made');
+  } else if (a.signout) {
+    if (a.current !== undefined) {
+      await api('/api/logout', {});
+      return location.reload();
+    }
+    await run(() => api(`/api/sessions/${a.signout}`, null, 'DELETE'), 'Signed out');
+  } else if (a.action === 'pair') {
+    await run(() => api('/api/bluetooth/pair', {}));
+  } else if (a.forget) {
+    if (!confirm('Forget this phone? It has to pair again to send or receive files.')) return;
+    await run(() => api(`/api/bluetooth/devices/${a.forget}`, null, 'DELETE'), 'Forgotten');
+  } else if (a.action === 'scan') {
+    t.textContent = 'Scanning…';
+    scan = (await run(() => getJSON('/api/wifi/scan'))) || scan;
+  } else if (a.pick) {
+    $('#wifi-form').ssid.value = a.pick;
+    return $('#wifi-form').password.focus();
+  } else if (a.join) {
+    return switchNetwork({ ssid: a.join });
+  } else if (a.action === 'hotspot') {
+    return switchNetwork({ hotspot: true });
+  } else return;
+  loadSettings();
+});
+
+$('#settings').addEventListener('submit', (e) => {
+  if (e.target.id !== 'wifi-form') return;
+  e.preventDefault();
+  switchNetwork({ ssid: e.target.ssid.value, password: e.target.password.value });
+});
+
+async function switchNetwork(body) {
+  const target = body.hotspot ? 'the Simple Pod hotspot' : `“${body.ssid}”`;
+  const pw = settings.wifi.hotspot_password;
+  const how = body.hotspot ? `\n\nThen join the Wi-Fi “Simple Pod”${pw ? ` (password ${pw})` : ''} on your phone and open https://10.42.0.1` : '';
+  if (!confirm(`Switch Simple Pod to ${target}? This page will lose its connection.${how}`)) return;
+  try {
+    await api('/api/wifi', body);
+  } catch (err) {
+    return toast(err.message, 'error');
+  }
+  netNotice = body.hotspot
+    ? `Starting the hotspot. On your phone, join the “Simple Pod” Wi-Fi${pw ? ` (password ${pw})` : ''}, then open https://10.42.0.1`
+    : `Joining ${target}. Put your phone on the same network, then open https://simple-pod.local`;
+  renderSettings();
+}
+
+// After "Install and restart": follow along until the new version answers.
+function waitForUpdate() {
+  const from = status.version;
+  const poll = async () => {
+    try {
+      const r = await fetch('/api/session').then((x) => x.json());
+      if (r.version !== from) return location.reload();
+      settings = await getJSON('/api/settings');
+      renderSettings();
+      if (settings.update.state === 'idle') return; // it failed; the error is shown
+    } catch {
+      // restarting
+    }
+    setTimeout(poll, 3000);
+  };
+  setTimeout(poll, 2000);
+}
+
+// ---- start ----
+let started = false;
+async function start() {
+  session = await getJSON('/api/session');
+  if (!session.authed) return showLogin();
   status = await getJSON('/api/status');
   const url = status.urls[0];
-  $('#sb-url').innerHTML = `<a href="${esc(url)}">${esc(url.replace('http://', ''))}</a>`;
+  $('#sb-url').innerHTML = `<a href="${esc(url)}">${esc(url.replace('https://', ''))}</a>`;
   $('#sb-url').title = `Also at ${status.urls.slice(1).join(', ')}`;
   $('#sb-engine').textContent = `Piper · ${status.voices.length} voices · ${status.format.toUpperCase()}`;
   $('#sb-bt').textContent = status.bluetooth ? `Bluetooth: ${status.bluetooth}` : '';
+  $('#sb-version').textContent = `Simple Pod ${status.version} · works offline`;
   renderSpeakers();
   if ($('#transcript').value.trim()) parseNow();
   await refresh();
-  setInterval(() => refresh().catch(() => {}), 3000);
+  if (!started) setInterval(() => $('#login').hidden && refresh().catch(() => {}), 3000);
+  started = true;
 }
-init().catch((e) => toast(`Can’t reach Simple Pod: ${e.message}`, 'error'));
+start().catch((e) => $('#login').hidden && toast(`Can’t reach Simple Pod: ${e.message}`, 'error'));
