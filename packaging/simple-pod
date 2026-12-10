@@ -1,0 +1,55 @@
+#!/bin/sh
+# Simple Pod launcher, for the Linux packages and the AppImage (where it is AppRun).
+#   simple-pod          start Simple Pod if it isn't running, then open it in the browser
+#   simple-pod serve    run the server in the foreground (the systemd user service runs this)
+#   simple-pod code     print the access code that phones sign in with
+set -eu
+HERE=$(dirname "$(readlink -f "$0")")
+PY="$HERE/python/bin/python3"
+export SIMPLEPOD_DATA="${SIMPLEPOD_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/simple-pod}"
+export SIMPLEPOD_VOICES="${SIMPLEPOD_VOICES:-$HERE/voices}"
+export PYTHONDONTWRITEBYTECODE=1  # the install folder is read-only
+URL="http://localhost:${PORT:-8080}"
+
+# Under 1 GB of RAM (a Pi Zero 2 W has 512 MB): synthesize in shorter pieces, keep one voice in memory,
+# and give freed memory back to the system. These are the Pi setup's settings; values already set win.
+MEM=0
+while read -r key value _; do if [ "$key" = MemTotal: ]; then MEM=$value; fi; done < /proc/meminfo
+if [ "$MEM" -gt 0 ] && [ "$MEM" -lt 1048576 ]; then
+  : "${SIMPLEPOD_MAX_PHONEMES:=100}" "${SIMPLEPOD_KEEP_VOICES:=1}" "${MALLOC_ARENA_MAX:=1}" \
+    "${MALLOC_TRIM_THRESHOLD_:=0}" "${MALLOC_MMAP_THRESHOLD_:=65536}"
+  export SIMPLEPOD_MAX_PHONEMES SIMPLEPOD_KEEP_VOICES MALLOC_ARENA_MAX MALLOC_TRIM_THRESHOLD_ MALLOC_MMAP_THRESHOLD_
+fi
+
+case "${1:-open}" in
+  serve) exec "$PY" -W ignore "$HERE/simplepod.py" ;;
+  code) exec "$PY" "$HERE/simplepod.py" --code ;;
+  open) ;;
+  *) echo "Usage: simple-pod [serve|code]" >&2; exit 2 ;;
+esac
+
+up() { "$PY" -c "import urllib.request as u; u.urlopen('$URL/api/session', timeout=2)" 2>/dev/null; }
+
+if ! up; then
+  mkdir -p "$SIMPLEPOD_DATA"
+  LOG="$SIMPLEPOD_DATA/server.log"
+  if [ -n "${APPIMAGE:-}" ]; then
+    # An AppImage stays mounted only while this script runs, so keep it running with the server.
+    "$PY" -W ignore "$HERE/simplepod.py" >"$LOG" 2>&1 &
+    SERVER=$!
+  elif systemctl --user start simple-pod.service 2>/dev/null; then
+    LOG="journalctl --user -u simple-pod"
+  else
+    # No systemd user session (some containers, WSL): run it detached instead.
+    nohup setsid "$PY" -W ignore "$HERE/simplepod.py" >"$LOG" 2>&1 &
+  fi
+  i=0
+  until up; do
+    i=$((i + 1))
+    if [ $i -gt 60 ]; then echo "Simple Pod didn't start. See: $LOG" >&2; exit 1; fi
+    sleep 0.5
+  done
+fi
+
+xdg-open "$URL" >/dev/null 2>&1 || echo "Simple Pod is running: open $URL in your browser."
+if [ -n "${SERVER:-}" ]; then wait "$SERVER"; fi

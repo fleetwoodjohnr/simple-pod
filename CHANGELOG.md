@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0 (2026-12-09)
+
+- Linux installers: .rpm (Fedora, RHEL, openSUSE), .deb (Debian, Ubuntu, Raspberry Pi OS), Arch package and AppImage, for x86_64 and aarch64. Each includes Python, Piper and two voices, so it works offline straight away. Simple Pod appears in the app menu and runs as a systemd user service.
+- When installed from a package, Settings → Updates offers the matching file for the new version, and Simple Pod restarts into it by itself once it's installed.
+
 ## 0.2.0 (2026-12-09)
 
 - Get a finished MP3 onto a phone: **Download** from the phone's browser, or (Pi) send it over Bluetooth to a paired phone, with progress.

@@ -4,7 +4,7 @@ A private, offline podcast maker. Give it a two-speaker transcript and it reads 
 
 ![Simple Pod: a transcript with two detected speakers, a voice picked for each, and a podcast generating in the library](docs/screenshots/main.png)
 
-> **Early development (0.2.0).** Tested on Fedora (x86_64). The Raspberry Pi setup, Bluetooth transfers and Wi-Fi switching are written but not yet tested on hardware.
+> **Early development (0.3.0).** Tested on Fedora (x86_64); the x86_64 installers were tested on Fedora, Debian, Arch and Gentoo. The Raspberry Pi setup, Bluetooth transfers and Wi-Fi switching are written but not yet tested on hardware.
 
 ## Transcripts
 
@@ -20,7 +20,26 @@ ALEX: Not the fact that it's a computer…
 
 A name counts as a speaker once it starts at least two lines, so a one-off header like `Hosts: …` is never read aloud. Each speaker gets a voice, and you can preview it before you generate. A line wrapped onto the next line, with no blank line between, stays with its speaker.
 
-## Run it on a laptop (Linux or macOS)
+## Install on Linux
+
+Download the installer for your distro from the [latest release](https://github.com/fleetwoodjohnr/simple-pod/releases/latest). Each one includes Python, Piper and two voices, so it works offline straight away. They need a 64-bit distro with glibc 2.28 or newer (most distros since 2019), on Intel/AMD (`x86_64`, `amd64`) or ARM (`aarch64`, `arm64`, such as a Raspberry Pi with 64-bit Raspberry Pi OS).
+
+| Distro | Download | Install it with |
+|---|---|---|
+| Fedora, RHEL, openSUSE | `simple-pod-0.3.0-1.x86_64.rpm` | `sudo dnf install ./simple-pod-0.3.0-1.x86_64.rpm` (openSUSE: `sudo zypper install ./…`) |
+| Debian, Ubuntu, Mint, Raspberry Pi OS | `simple-pod_0.3.0-1_amd64.deb` | `sudo apt install ./simple-pod_0.3.0-1_amd64.deb` |
+| Arch, Manjaro, EndeavourOS | `simple-pod-0.3.0-1-x86_64.pkg.tar.zst` | `sudo pacman -U simple-pod-0.3.0-1-x86_64.pkg.tar.zst` |
+| Any other | `Simple-Pod-0.3.0-x86_64.AppImage` | `chmod +x`, then run it. It needs libfuse2; without it, run it with `--appimage-extract` and start `squashfs-root/AppRun` |
+
+`SHA256SUMS-0.3.0` lists each file's checksum. Alpine and other musl-based distros, and 32-bit systems, aren't supported, because onnxruntime doesn't run there.
+
+Then open **Simple Pod** from your app menu. It starts in the background and opens in your browser. From a terminal, `simple-pod` does the same, and `simple-pod code` prints the access code for phones. With the packages, Simple Pod runs as a systemd user service, so a podcast keeps generating after you close the browser. `systemctl --user enable simple-pod` starts it when you log in, and `systemctl --user stop simple-pod` stops it. The AppImage keeps running until you log out. Your podcasts and settings are in `~/.local/share/simple-pod`.
+
+MP3 output needs ffmpeg. On Fedora, Debian and Ubuntu the package installs it as a recommended package. On Arch run `sudo pacman -S ffmpeg`, and on openSUSE install ffmpeg yourself. Without it you get WAV.
+
+On a machine you reach over SSH, such as a Raspberry Pi, the user service stops when you log out. Run `loginctl enable-linger` once to keep it running. With less than 1 GB of RAM, Simple Pod switches to the same low-memory settings the Pi setup uses. For the Pi's hotspot and Bluetooth, use the Pi setup below rather than the package.
+
+## Run it from source (Linux or macOS)
 
 ```bash
 git clone https://github.com/fleetwoodjohnr/simple-pod.git
@@ -74,7 +93,9 @@ The setup script names the Pi `simple-pod` and starts Simple Pod at boot. It als
 
 ## Updates
 
-*Settings → Updates* checks GitHub for the latest release and installs it. It can also check daily or weekly on its own (daily by default) and install while nothing is generating. Simple Pod needs Wi-Fi with internet for this, and it must have been installed with `git clone`.
+With an installer from the release page, *Settings → Updates* tells you when there's a new version and gives you the right file for your distro. Install it the same way as the first time, and Simple Pod restarts into the new version by itself (the AppImage: start the new file instead).
+
+With a `git clone` (from source, or the Raspberry Pi setup), *Settings → Updates* checks GitHub for the latest release and installs it. It can also check daily or weekly on its own (daily by default) and install while nothing is generating. Simple Pod needs Wi-Fi with internet for this, and Simple Pod must have been installed with `git clone`.
 
 Every release tag is signed. Before installing, Simple Pod checks the signature against `release-signers` from the version that's already installed, and it refuses unsigned or wrongly signed tags, old tags under a new name, and copies with local changes. Then it fast-forwards, reinstalls the Python packages if `scripts/install.sh` changed, and restarts.
 
@@ -98,6 +119,7 @@ The voices are [Piper](https://github.com/OHF-Voice/piper1-gpl) voices: `ljspeec
 | `voices/` | Piper voice models |
 | `simplepod.py` | The whole server: parser, speech, job queue, web API |
 | `web/` | The browser UI (plain HTML, CSS and JS) |
+| `packaging/` | Builds the Linux installers; `simple-pod` is the launcher they install |
 
 Run the check with `python3 test_simplepod.py`.
 
@@ -106,6 +128,13 @@ Run the check with `python3 test_simplepod.py`.
 ```bash
 git -c gpg.format=ssh -c user.signingkey=$PWD/.release-keys/simple-pod-release tag -s vX.Y.Z -m "Simple Pod X.Y.Z"
 git push origin main vX.Y.Z && gh release create vX.Y.Z --verify-tag --title "Simple Pod X.Y.Z" --notes-file -
+```
+
+Then build the installers and attach them to the release. This needs uv, podman, mksquashfs and the AppImage runtime electron-builder keeps in `~/.cache/electron-builder`:
+
+```bash
+packaging/build.sh                                # both CPUs, about 20 minutes; files go to dist/
+gh release upload vX.Y.Z dist/*X.Y.Z*
 ```
 
 The private key lives in `.release-keys/`, which git ignores. Keep a backup: without it, installed copies can't be updated automatically.

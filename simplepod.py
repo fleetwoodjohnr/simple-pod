@@ -32,13 +32,16 @@ WEB = ROOT / "web"
 VOICES = Path(os.environ.get("SIMPLEPOD_VOICES", ROOT / "voices"))
 DATA = Path(os.environ.get("SIMPLEPOD_DATA", ROOT / "data"))
 PODS, INBOX = DATA / "podcasts", DATA / "inbox"
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 REPO = os.environ.get("SIMPLEPOD_REPO", "fleetwoodjohnr/simple-pod")  # where releases come from
 PORT = int(os.environ.get("PORT", 8080))  # plain HTTP: the app for this computer, a redirect for others
 HTTPS_PORT = int(os.environ.get("HTTPS_PORT", 8443))
 NAME = "simple-pod"
 BLUETOOTH = os.environ.get("SIMPLEPOD_BLUETOOTH", "")  # adapter name; set by pi-setup.sh, turns Bluetooth on
 MANAGE_WIFI = os.environ.get("SIMPLEPOD_MANAGE_WIFI") == "1"  # Pi only: Settings may change the network
+# Installed from a package or AppImage: the release asset that matches this install, e.g. ".x86_64.rpm".
+# Written by packaging/build.sh; a git clone has none and updates itself with git instead.
+PACKAGED = (ROOT / "packaged").read_text().strip() if (ROOT / "packaged").exists() else None
 DEFAULTS = os.environ.get("SIMPLEPOD_DEFAULT_VOICES", "en_US-ljspeech-medium,en_US-joe-medium").split(",")
 MAX_BODY = 2 * 1024 * 1024
 FFMPEG = shutil.which("ffmpeg")
@@ -639,8 +642,14 @@ def check_update():
     tag = str(rel.get("tag_name", ""))
     UPDATE.update(state="idle", error=None, available=bool(vtuple(tag) and vtuple(tag) > vtuple(VERSION)),
                   latest={"tag": tag, "name": rel.get("name") or tag, "notes": str(rel.get("body") or "")[:4000],
-                          "url": rel.get("html_url")})
+                          "url": rel.get("html_url"), "asset": pick_asset(rel.get("assets"), PACKAGED)})
     return UPDATE
+
+
+def pick_asset(assets, suffix):
+    """The download for this kind of install (package format and CPU), from a GitHub release."""
+    return next(({"name": a["name"], "url": a["browser_download_url"]} for a in assets or ()
+                 if suffix and str(a.get("name", "")).endswith(suffix)), None)
 
 
 def install_update(tag):
@@ -699,9 +708,19 @@ def updater():
         s = load_settings()
         period = {"daily": 86400, "weekly": 7 * 86400}.get(s["auto_update"])
         if period and time.time() - s["last_check"] >= period and UPDATE["state"] == "idle":
-            if check_update()["available"]:
+            if check_update()["available"] and not PACKAGED:  # packages are updated by the package manager
                 run_update(UPDATE["latest"]["tag"])
         time.sleep(3600)
+
+
+def watch_upgrade():
+    """A package upgrade replaces these files in place: restart into the new version once it's done."""
+    me = ROOT / "simplepod.py"
+    start = me.stat().st_mtime
+    while me.stat().st_mtime == start:  # stops (raises) if the package is removed
+        time.sleep(15)
+    time.sleep(15)  # let the package manager finish
+    restart_when_idle()
 
 
 # ---- HTTP -----------------------------------------------------------------
@@ -959,6 +978,7 @@ class Handler(BaseHTTPRequestHandler):
                          "pairing_left": max(0, int(PAIRING["until"] - time.time()))}
         self.send_json({
             "version": VERSION, "auto_update": s["auto_update"], "last_check": s["last_check"], "update": UPDATE,
+            "packaged": PACKAGED,
             "code": fmt_code(sec["code"]), "fingerprint": fingerprint(), "urls": urls(), "local": self.local,
             "sessions": [{"id": k[:16], "name": v["name"], "created": v["created"], "seen": v["seen"],
                           "current": k == sid} for k, v in sec["sessions"].items()],
@@ -995,6 +1015,8 @@ class Handler(BaseHTTPRequestHandler):
     def post_install(self):
         if not UPDATE["available"] or UPDATE["state"] != "idle":
             raise Fail(409, "Check for updates first.")
+        if PACKAGED:
+            raise Fail(409, "Install the new package with your package manager.")
         threading.Thread(target=run_update, args=(UPDATE["latest"]["tag"],), daemon=True).start()
         self.send_json({"ok": True}, 202)
 
@@ -1060,7 +1082,7 @@ def main():
         return print(fmt_code(load_secrets()["code"]))
     ctx = ensure_tls()
     resume_jobs()
-    for target in (worker, watch_inbox, updater):
+    for target in (worker, watch_inbox, updater) + ((watch_upgrade,) if PACKAGED else ()):
         threading.Thread(target=target, daemon=True).start()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # so `finally` stops the mDNS alias
     global ALIAS

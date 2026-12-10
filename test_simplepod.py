@@ -1,5 +1,5 @@
 """Run: python3 test_simplepod.py — parser check against a transcript shaped like a real episode."""
-from simplepod import fmt_code, norm_code, parse, safe_name, speakable, split_phonemes, terse, vtuple
+from simplepod import fmt_code, norm_code, parse, pick_asset, safe_name, speakable, split_phonemes, terse, vtuple
 
 FIXTURE = """THE SHOW TITLE
 Subtitle line
@@ -55,4 +55,12 @@ assert terse("wifi:connected", 3) == ["wifi", "connected", ""]
 assert safe_name("Kitchen Science: Ep. 1 — “Heat”/Cold") == "Kitchen Science Ep. 1 HeatCold"
 assert safe_name("../../") == "podcast" and safe_name(".hidden.") == "hidden" and safe_name("¿?") == "podcast"
 assert norm_code(" abcd-2345 ") == "ABCD2345" and fmt_code("ABCD2345") == "ABCD-2345"
+# a package install finds its own format and CPU among a release's downloads
+assets = [{"name": n, "browser_download_url": f"https://x/{n}"} for n in (
+    "simple-pod-0.3.0-1.x86_64.rpm", "simple-pod-0.3.0-1.aarch64.rpm", "simple-pod_0.3.0-1_amd64.deb",
+    "simple-pod-0.3.0-1-x86_64.pkg.tar.zst", "Simple-Pod-0.3.0-aarch64.AppImage")]
+assert pick_asset(assets, ".aarch64.rpm")["name"] == "simple-pod-0.3.0-1.aarch64.rpm"
+assert pick_asset(assets, "_amd64.deb")["url"] == "https://x/simple-pod_0.3.0-1_amd64.deb"
+assert pick_asset(assets, "-x86_64.AppImage") is None and pick_asset(assets, None) is None
+assert pick_asset(None, ".x86_64.rpm") is None
 print("ok")

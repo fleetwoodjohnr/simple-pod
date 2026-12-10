@@ -438,6 +438,7 @@ function renderUpdates(s) {
     <button class="btn secondary sm" type="button" data-action="check"${working ? ' disabled' : ''}>Check now</button></div>`;
   if (u.state === 'installing') html += '<p class="hint">Downloading and checking the update…</p>';
   else if (u.state === 'restarting') html += '<p class="hint">Installed. Restarting as soon as nothing is generating or sending…</p>';
+  else if (u.available && s.packaged) html += packageUpdate(s, u.latest);
   else if (u.available)
     html += `<div class="set-row"><div><b>${esc(u.latest.name)} is available</b></div>
       <button class="btn primary sm" type="button" data-action="install">Install and restart</button></div>
@@ -445,9 +446,25 @@ function renderUpdates(s) {
   else if (u.latest && !u.error) html += '<p class="hint">You’re up to date.</p>';
   if (u.error) html += `<p class="error-text">${esc(u.error)}</p>`;
   html += `<div class="set-row"><div><b>Automatic updates</b>
-      <p class="hint">Installs signed releases from GitHub when nothing is generating. Needs Wi-Fi with internet.</p></div>
+      <p class="hint">${s.packaged ? 'Checks GitHub and tells you here when a new version is out.'
+        : 'Installs signed releases from GitHub when nothing is generating.'} Needs Wi-Fi with internet.</p></div>
     ${segmented('auto', s.auto_update, [['off', 'Off'], ['daily', 'Daily'], ['weekly', 'Weekly']])}</div>`;
   return html;
+}
+
+// Installed from a package: the package manager installs updates, so offer the right file and command.
+function packageUpdate(s, latest) {
+  const a = latest.asset;
+  const n = a && esc(a.name);
+  const how = !a ? '' : a.name.endsWith('.rpm') ? `<code>sudo dnf install ./${n}</code> (openSUSE: <code>sudo zypper install ./${n}</code>)`
+    : a.name.endsWith('.deb') ? `<code>sudo apt install ./${n}</code>` : a.name.endsWith('.pkg.tar.zst') ? `<code>sudo pacman -U ${n}</code>` : '';
+  const get = !s.local ? '<p class="hint">Install it on the computer that runs Simple Pod.</p>'
+    : a ? `<div class="set-row"><div><p class="hint">${how ? `Then install it with ${how}. Simple Pod restarts into the new version by itself.`
+        : 'Then start the new AppImage instead of this one.'}</p></div>
+        <a class="btn primary sm" href="${esc(a.url)}">${icon('download')}Download</a></div>`
+      : `<p class="hint">Get it from <a href="${esc(latest.url)}" target="_blank" rel="noopener">the release page</a>.</p>`;
+  return `<div><b>${esc(latest.name)} is available</b></div>${get}
+    ${latest.notes ? `<div class="notes">${esc(latest.notes)}</div>` : ''}`;
 }
 
 function renderNetwork(s) {
