@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Simple Pod</title>
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="/app.css">
+  <script>
+    // Set the theme before first paint so dark mode doesn't flash.
+    const t = localStorage.theme || 'system';
+    document.documentElement.classList.toggle('dark', t === 'dark' || (t === 'system' && matchMedia('(prefers-color-scheme: dark)').matches));
+  </script>
+</head>
+<body data-view="edit">
+  <header class="titlebar">
+    <img class="logo" src="/icon.svg" alt="">
+    <button class="tab active" id="home-tab" type="button">Simple Pod</button>
+    <div class="spacer"></div>
+    <span class="save-status" id="queue-status" aria-live="polite"></span>
+    <button class="icon-btn" id="theme" type="button"></button>
+  </header>
+
+  <div class="shell">
+    <aside class="library" aria-label="Library">
+      <div class="side-head">
+        <h2 class="section-label">Library</h2>
+        <button class="btn ghost sm" id="new" type="button" data-icon="plus">New</button>
+      </div>
+      <ul id="library" class="lib-list"></ul>
+    </aside>
+
+    <main class="workspace" id="drop">
+      <section class="page" id="editor">
+        <div class="hello">
+          <div>
+            <h1 id="greeting">Hello</h1>
+            <p class="sub">Turn a two-speaker transcript into a podcast. Everything runs on this device, offline.</p>
+          </div>
+          <label class="btn secondary" data-icon="file">Open transcript
+            <input type="file" id="file" accept=".txt,.md,text/plain,text/markdown" hidden>
+          </label>
+        </div>
+        <div class="card">
+          <label class="field">
+            <span class="field-label">Title</span>
+            <input class="input" id="title" placeholder="Untitled podcast" maxlength="120" autocomplete="off">
+          </label>
+          <label class="field grow">
+            <span class="field-label">Transcript</span>
+            <textarea class="input transcript" id="transcript" spellcheck="false"
+              placeholder="Paste or drop a transcript. Start each line with the speaker's name:&#10;&#10;ALEX: Welcome to the show.&#10;JAMIE: Thanks, glad to be here."></textarea>
+          </label>
+          <p class="hint" id="summary" aria-live="polite"></p>
+        </div>
+      </section>
+
+      <section class="page" id="player" hidden>
+        <button class="btn ghost sm back" id="back" type="button" data-icon="back">New podcast</button>
+        <div class="card">
+          <h1 id="p-title"></h1>
+          <p class="sub" id="p-meta"></p>
+          <div class="progress" id="p-progress" hidden>
+            <div class="bar"><i id="p-bar"></i></div>
+            <p class="hint" id="p-eta" aria-live="polite"></p>
+          </div>
+          <p class="error-text" id="p-error" hidden></p>
+          <audio id="p-audio" controls preload="metadata" hidden></audio>
+          <div class="row actions">
+            <a class="btn primary" id="p-download" data-icon="download" hidden>Download</a>
+            <button class="btn ghost danger-text" id="p-delete" type="button" data-icon="trash">Delete</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <aside class="props" aria-label="Voices and pacing">
+      <h2 class="section-label">Speakers</h2>
+      <div id="speakers"></div>
+      <h2 class="section-label">Pacing</h2>
+      <label class="field">
+        <span class="field-label">Speed <output id="speed-out">1.00×</output></span>
+        <input type="range" id="speed" min="0.7" max="1.4" step="0.05" value="1">
+      </label>
+      <label class="field">
+        <span class="field-label">Pause between speakers <output id="pause-out">350 ms</output></span>
+        <input type="range" id="pause" min="0" max="1500" step="50" value="350">
+      </label>
+      <button class="btn primary lg" id="generate" type="button" data-icon="wave" disabled>Generate podcast</button>
+      <p class="hint" id="gen-hint"></p>
+    </aside>
+  </div>
+
+  <footer class="statusbar">
+    <span id="sb-url"></span>
+    <span id="sb-engine"></span>
+    <span id="sb-bt"></span>
+    <span class="spacer"></span>
+    <span>Works offline</span>
+  </footer>
+
+  <div id="toasts" aria-live="polite"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
