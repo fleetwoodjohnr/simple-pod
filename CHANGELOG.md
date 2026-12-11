@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0 (2026-12-11)
+
+- **Save to Simple Vault** in the desktop window: a finished podcast goes into a Simple Vault vault, under its title
+  (Simple Vault unlocks it first if it is locked). Only Simple Pod's window on this computer can do this, never a phone.
+
 ## 0.3.1 (2026-12-10)
 
 - Simple Pod is a desktop app now: the installers (x86_64 and ARM) open it in its own window instead of a browser tab. Its title bar is the window's title bar, like Simple Cell and Simple Docs.

@@ -4,7 +4,7 @@ A private, offline podcast maker. Give it a two-speaker transcript and it reads 
 
 ![Simple Pod: a transcript with two detected speakers, a voice picked for each, and a podcast generating in the library](docs/screenshots/main.png)
 
-> **Early development (0.3.1).** Tested on Fedora (x86_64); the x86_64 installers were tested on Fedora, Debian, Arch and Gentoo. The Raspberry Pi setup, Bluetooth transfers and Wi-Fi switching are written but not yet tested on hardware.
+> **Early development (0.4.0).** Tested on Fedora (x86_64); the x86_64 installers were tested on Fedora, Debian, Arch and Gentoo. The Raspberry Pi setup, Bluetooth transfers and Wi-Fi switching are written but not yet tested on hardware.
 
 ## Transcripts
 
@@ -26,12 +26,12 @@ Download the installer for your distro from the [latest release](https://github.
 
 | Distro | Download | Install it with |
 |---|---|---|
-| Fedora, RHEL, openSUSE | `simple-pod-0.3.1-1.x86_64.rpm` | `sudo dnf install ./simple-pod-0.3.1-1.x86_64.rpm` (openSUSE: `sudo zypper install ./…`) |
-| Debian, Ubuntu, Mint, Raspberry Pi OS | `simple-pod_0.3.1-1_amd64.deb` | `sudo apt install ./simple-pod_0.3.1-1_amd64.deb` |
-| Arch, Manjaro, EndeavourOS | `simple-pod-0.3.1-1-x86_64.pkg.tar.zst` | `sudo pacman -U simple-pod-0.3.1-1-x86_64.pkg.tar.zst` |
-| Any other | `Simple-Pod-0.3.1-x86_64.AppImage` | `chmod +x`, then run it. It needs libfuse2; without it, run it with `--appimage-extract` and start `squashfs-root/AppRun` |
+| Fedora, RHEL, openSUSE | `simple-pod-0.4.0-1.x86_64.rpm` | `sudo dnf install ./simple-pod-0.4.0-1.x86_64.rpm` (openSUSE: `sudo zypper install ./…`) |
+| Debian, Ubuntu, Mint, Raspberry Pi OS | `simple-pod_0.4.0-1_amd64.deb` | `sudo apt install ./simple-pod_0.4.0-1_amd64.deb` |
+| Arch, Manjaro, EndeavourOS | `simple-pod-0.4.0-1-x86_64.pkg.tar.zst` | `sudo pacman -U simple-pod-0.4.0-1-x86_64.pkg.tar.zst` |
+| Any other | `Simple-Pod-0.4.0-x86_64.AppImage` | `chmod +x`, then run it. It needs libfuse2; without it, run it with `--appimage-extract` and start `squashfs-root/AppRun` |
 
-`SHA256SUMS-0.3.1` lists each file's checksum. Alpine and other musl-based distros, and 32-bit systems, aren't supported, because onnxruntime doesn't run there.
+`SHA256SUMS-0.4.0` lists each file's checksum. Alpine and other musl-based distros, and 32-bit systems, aren't supported, because onnxruntime doesn't run there.
 
 Then open **Simple Pod** from your app menu. It opens in its own window, like the other Simple apps. On a machine without a screen, it tells you the address to open in a browser. From a terminal, `simple-pod` does the same, and `simple-pod code` prints the access code for phones. Closing the window stops Simple Pod, after any podcast still being made. If Simple Pod was already running when you opened the window, it keeps running. With the packages, Simple Pod runs as a systemd user service: `systemctl --user enable simple-pod` keeps it running from login, so phones can always reach it, and `systemctl --user stop simple-pod` stops it. Your podcasts and settings are in `~/.local/share/simple-pod`.
 

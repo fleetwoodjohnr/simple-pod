@@ -1,4 +1,8 @@
 """Run: python3 test_simplepod.py — parser check against a transcript shaped like a real episode."""
+import os, tempfile, time, types
+from pathlib import Path
+
+import simplepod
 from simplepod import fmt_code, norm_code, parse, pick_asset, safe_name, speakable, split_phonemes, terse, vtuple
 
 FIXTURE = """THE SHOW TITLE
@@ -63,4 +67,28 @@ assert pick_asset(assets, ".aarch64.rpm")["name"] == "simple-pod-0.3.0-1.aarch64
 assert pick_asset(assets, "_amd64.deb")["url"] == "https://x/simple-pod_0.3.0-1_amd64.deb"
 assert pick_asset(assets, "-x86_64.AppImage") is None and pick_asset(assets, None) is None
 assert pick_asset(None, ".x86_64.rpm") is None
+# Simple Vault: started with --to-vault and the file, without Simple Pod's AppImage; never for a phone
+assert simplepod.vault_env({"HOME": "/h", "APPDIR": "/tmp/.mount_p", "APPIMAGE": "/p.AppImage", "LD_LIBRARY_PATH": "/x",
+                            "PYTHONHOME": "/tmp/.mount_p/python"}) == {"HOME": "/h"}
+with tempfile.TemporaryDirectory() as tmp:
+    log, fake = Path(tmp, "log"), Path(tmp, "simple-vault")
+    fake.write_text(f"#!/bin/sh\nprintf '%s|%s|%s' \"$#\" \"$1\" \"$2\" > '{log}'\n")
+    fake.chmod(0o755)
+    path = os.environ["PATH"]
+    os.environ["PATH"] = tmp
+    try:
+        simplepod.send_to_vault(Path("/data/to-vault/Kitchen Science.mp3"))
+    finally:
+        os.environ["PATH"] = path
+    for _ in range(100):
+        if log.exists() and log.read_text():
+            break
+        time.sleep(0.02)
+    assert log.read_text() == "2|--to-vault|/data/to-vault/Kitchen Science.mp3", log.read_text()
+phone = types.SimpleNamespace(is_local=lambda: False)
+try:
+    simplepod.Handler.post_vault(phone, "0123456789ab")
+    raise AssertionError("a phone started Simple Vault")
+except simplepod.Fail as e:
+    assert e.code == 403
 print("ok")

@@ -295,6 +295,8 @@ function renderPlayer() {
   const audio = $('#p-audio');
   const ready = m.status === 'done';
   audio.hidden = $('#p-download').hidden = $('#p-send').hidden = !ready;
+  // Only Simple Pod's own window: it starts Simple Vault on this computer, not on a phone.
+  $('#p-vault').hidden = !ready || !window.simplePodDesktop;
   if (ready && audio.dataset.id !== m.id) {
     audio.dataset.id = m.id;
     audio.src = `/api/podcasts/${m.id}/audio`;
@@ -380,6 +382,15 @@ document.querySelectorAll('[data-home], #new, #home-tab').forEach((b) =>
     $('#transcript').focus();
   }),
 );
+
+$('#p-vault').onclick = async () => {
+  try {
+    await api(`/api/podcasts/${selected}/vault`, {});
+    toast('Sent to Simple Vault');
+  } catch (e) {
+    toast(e.message, 'error');
+  }
+};
 
 $('#p-delete').onclick = async () => {
   const m = pods.find((p) => p.id === selected);

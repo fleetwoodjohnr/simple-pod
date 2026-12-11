@@ -32,7 +32,7 @@ WEB = ROOT / "web"
 VOICES = Path(os.environ.get("SIMPLEPOD_VOICES", ROOT / "voices"))
 DATA = Path(os.environ.get("SIMPLEPOD_DATA", ROOT / "data"))
 PODS, INBOX = DATA / "podcasts", DATA / "inbox"
-VERSION = "0.3.1"
+VERSION = "0.4.0"
 REPO = os.environ.get("SIMPLEPOD_REPO", "fleetwoodjohnr/simple-pod")  # where releases come from
 PORT = int(os.environ.get("PORT", 8080))  # plain HTTP: the app for this computer, a redirect for others
 HTTPS_PORT = int(os.environ.get("HTTPS_PORT", 8443))
@@ -526,6 +526,44 @@ def bt_send(pid, addr):
         link.unlink(missing_ok=True)
 
 
+# ---- Simple Vault: a finished podcast handed to it, from this computer only ---------------
+
+VAULT_PLACES = ("/usr/bin/simple-vault", "/usr/local/bin/simple-vault", str(Path.home() / ".local/bin/simple-vault"))
+
+
+def vault_env(env):
+    """This environment without what belongs to Simple Pod's own bundle (its AppImage and libraries): Simple Vault
+    would take the AppImage for its own, and the libraries could break Simple Vault's."""
+    appdir = env.get("APPDIR")
+    drop = {"APPIMAGE", "APPDIR", "ARGV0", "OWD", "LD_LIBRARY_PATH", "LD_PRELOAD"}
+    return {k: v for k, v in env.items() if k not in drop and not (appdir and appdir in v)}
+
+
+def send_to_vault(path):
+    """Starts `simple-vault --to-vault <path>`: a running Simple Vault takes the file, otherwise one starts. It
+    adds the file to a vault, after unlocking it if need be."""
+    exe = shutil.which("simple-vault") or next((p for p in VAULT_PLACES if os.access(p, os.X_OK)), None)
+    if not exe:
+        raise Fail(404, "Simple Vault isn't installed. Get it from github.com/fleetwoodjohnr/simple-vault/releases.")
+    proc = subprocess.Popen([exe, "--to-vault", str(path)], env=vault_env(os.environ), start_new_session=True,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    threading.Thread(target=proc.wait, daemon=True).start()  # it hands the file over and exits: no zombie
+
+
+def vault_link(meta):
+    """A hard link to the podcast named after its title, which Simple Vault keeps as the file's name. Its own folder:
+    a Bluetooth send removes its outbox link when done, and Simple Vault may read this one minutes later.
+    ponytail: links stay until the next send of the same title (no extra space; Simple Vault offers to delete
+    originals after adding). Sweep the folder if a deleted podcast must not live on here."""
+    src = PODS / meta["file"]
+    out = DATA / "to-vault"
+    out.mkdir(exist_ok=True)
+    link = out / f"{safe_name(meta['title'])}{src.suffix}"
+    link.unlink(missing_ok=True)
+    os.link(src, link)
+    return link
+
+
 # ---- Wi-Fi (Pi): NetworkManager via nmcli; a polkit rule from pi-setup.sh allows it -------
 
 HOTSPOT = "simple-pod-hotspot"
@@ -758,7 +796,7 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", "/api/logout", "post_logout"), ("GET", "/api/status", "get_status"),
         ("GET", "/api/podcasts", "get_podcasts"), ("POST", "/api/podcasts", "post_podcast"),
         ("GET", f"/api/podcasts/{ID}/audio", "get_audio"), ("DELETE", f"/api/podcasts/{ID}", "delete_podcast"),
-        ("POST", f"/api/podcasts/{ID}/bluetooth", "post_send"), ("POST", "/api/parse", "post_parse"),
+        ("POST", f"/api/podcasts/{ID}/bluetooth", "post_send"), ("POST", f"/api/podcasts/{ID}/vault", "post_vault"), ("POST", "/api/parse", "post_parse"),
         ("POST", "/api/preview", "post_preview"), ("GET", "/api/settings", "get_settings"),
         ("POST", "/api/settings", "post_settings"), ("POST", "/api/code", "post_code"),
         ("DELETE", "/api/sessions/([0-9a-f]{16})", "delete_session"), ("POST", "/api/update/check", "post_check"),
@@ -977,6 +1015,16 @@ class Handler(BaseHTTPRequestHandler):
         SENDS[pid] = {"device": addr, "state": "sending", "sent": 0, "size": 0, "error": None}
         threading.Thread(target=bt_send, args=(pid, addr), daemon=True).start()
         self.send_json(SENDS[pid], 202)
+
+    def post_vault(self, pid):
+        # It starts a program on this computer: never for a phone, whatever its session.
+        if not self.is_local():
+            raise Fail(403, "Only Simple Pod's window on this computer can save to Simple Vault.")
+        meta = next((x for x in list_meta() if x["id"] == pid and x["file"]), None)
+        if not meta:
+            raise Fail(404, "That podcast isn't ready yet.")
+        send_to_vault(vault_link(meta))
+        self.send_json({"ok": True})
 
     # -- settings --
     def get_settings(self):
