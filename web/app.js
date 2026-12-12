@@ -444,13 +444,15 @@ function renderSettings() {
 
 function renderUpdates(s) {
   const u = s.update;
-  const working = u.state === 'installing' || u.state === 'restarting';
+  const working = ['installing', 'downloading', 'restarting'].includes(u.state);
   let html = `<div class="set-row"><div><b>Simple Pod ${esc(s.version)}</b>
       <p class="hint">${s.last_check ? `Last checked ${fmtWhen(s.last_check)}` : 'Not checked yet'}</p></div>
     <button class="btn secondary sm" type="button" data-action="check"${working ? ' disabled' : ''}>Check now</button></div>`;
   if (u.state === 'installing') html += '<p class="hint">Downloading and checking the update…</p>';
+  else if (u.state === 'downloading') html += `<p class="hint">Downloading and checking the update… ${u.progress ?? 0}%</p>`;
   else if (u.state === 'restarting') html += '<p class="hint">Installed. Restarting as soon as nothing is generating or sending…</p>';
-  else if (u.available && s.packaged) html += packageUpdate(s, u.latest);
+  else if (u.state === 'reopen') html += '<p class="hint">Updated. Close Simple Pod and open it again to use the new version.</p>';
+  else if (u.available && s.packaged && !installsItself(s)) html += packageUpdate(s, u.latest);
   else if (u.available)
     html += `<div class="set-row"><div><b>${esc(u.latest.name)} is available</b></div>
       <button class="btn primary sm" type="button" data-action="install">Install and restart</button></div>
@@ -464,7 +466,36 @@ function renderUpdates(s) {
   return html;
 }
 
-// Installed from a package: the package manager installs updates, so offer the right file and command.
+// Installed from a package or AppImage, on this computer: the server downloads and checks the update.
+// The desktop window installs a package (asking for the password); an AppImage is replaced in place.
+const installsItself = (s) => s.local && (s.packaged.endsWith('.AppImage') || !!window.simplePodDesktop?.installUpdate);
+
+async function installPackage(run) {
+  const image = settings.packaged.endsWith('.AppImage');
+  if (!confirm(image ? 'Download the update? It replaces this AppImage; open Simple Pod again to use it.'
+    : 'Download and install the update? Your computer asks for your password, then Simple Pod restarts.')) return;
+  if (settings.update.state !== 'ready' && !(await run(() => api('/api/update/install', {})))) return;
+  do {
+    if (settings.update.state === 'downloading') await new Promise((r) => setTimeout(r, 1000));
+    settings = await getJSON('/api/settings');
+    renderSettings();
+  } while (settings.update.state === 'downloading');
+  if (settings.update.state !== 'ready') return; // it failed and says why, or the AppImage was replaced
+  const r = await window.simplePodDesktop.installUpdate();
+  if (r.error) return toast(r.error, 'error');
+  settings.update.state = 'restarting';
+  renderSettings();
+  // The server restarts into the new files once the package manager is done (watch_upgrade).
+  const from = status.version;
+  const poll = async () => {
+    const now = await fetch('/api/session').then((x) => x.json()).catch(() => null);
+    if (now && now.version !== from) return location.reload();
+    setTimeout(poll, 3000);
+  };
+  setTimeout(poll, 3000);
+}
+
+// Elsewhere (a phone, or a browser without the desktop window): offer the right file and command.
 function packageUpdate(s, latest) {
   const a = latest.asset;
   const n = a && esc(a.name);
@@ -569,6 +600,7 @@ $('#settings').addEventListener('click', async (e) => {
   else if (a.action === 'check') {
     await run(() => api('/api/update/check', {}));
   } else if (a.action === 'install') {
+    if (settings.packaged) return installPackage(run);
     if (!confirm('Install the update? Simple Pod restarts when nothing is generating.')) return;
     if (await run(() => api('/api/update/install', {}))) waitForUpdate();
   } else if (a.action === 'rotate') {

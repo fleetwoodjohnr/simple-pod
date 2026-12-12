@@ -32,7 +32,7 @@ WEB = ROOT / "web"
 VOICES = Path(os.environ.get("SIMPLEPOD_VOICES", ROOT / "voices"))
 DATA = Path(os.environ.get("SIMPLEPOD_DATA", ROOT / "data"))
 PODS, INBOX = DATA / "podcasts", DATA / "inbox"
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 REPO = os.environ.get("SIMPLEPOD_REPO", "fleetwoodjohnr/simple-pod")  # where releases come from
 PORT = int(os.environ.get("PORT", 8080))  # plain HTTP: the app for this computer, a redirect for others
 HTTPS_PORT = int(os.environ.get("HTTPS_PORT", 8443))
@@ -635,7 +635,9 @@ def wifi_switch(ssid=None, password=""):
 # ---- updates: signed tags from GitHub Releases ------------------------------
 
 SETTINGS = DATA / "settings.json"
-UPDATE = {"state": "idle", "latest": None, "available": False, "error": None}
+UPDATE = {"state": "idle", "latest": None, "available": False, "error": None, "file": None, "progress": None}
+SIGNERS = ROOT / "release-signers"  # the trusted key comes from the version running now, never from a download
+SUMS_SIGNED_AS = "simple-pod-release"  # the release key signs SHA256SUMS-X.Y.Z under this namespace; tags under "git"
 
 
 def load_settings():
@@ -678,9 +680,11 @@ def check_update():
         UPDATE.update(state="offline", error="Can't reach GitHub. Connect Simple Pod to Wi-Fi with internet.")
         return UPDATE
     tag = str(rel.get("tag_name", ""))
+    sums, assets = f"SHA256SUMS-{tag.removeprefix('v')}", rel.get("assets")
     UPDATE.update(state="idle", error=None, available=bool(vtuple(tag) and vtuple(tag) > vtuple(VERSION)),
                   latest={"tag": tag, "name": rel.get("name") or tag, "notes": str(rel.get("body") or "")[:4000],
-                          "url": rel.get("html_url"), "asset": pick_asset(rel.get("assets"), PACKAGED)})
+                          "url": rel.get("html_url"), "asset": pick_asset(assets, PACKAGED),
+                          "sums": pick_asset(assets, sums), "sig": pick_asset(assets, f"{sums}.sig")})
     return UPDATE
 
 
@@ -688,6 +692,82 @@ def pick_asset(assets, suffix):
     """The download for this kind of install (package format and CPU), from a GitHub release."""
     return next(({"name": a["name"], "url": a["browser_download_url"]} for a in assets or ()
                  if suffix and str(a.get("name", "")).endswith(suffix)), None)
+
+
+def download(url, dest, limit, progress=None):
+    """Stream a release download to `dest` and return its SHA-256."""
+    h, done = hashlib.sha256(), 0
+    req = urllib.request.Request(url, headers={"User-Agent": "simple-pod-updater"})
+    with urllib.request.urlopen(req, timeout=60) as r, open(dest, "wb") as f:
+        size = int(r.headers.get("Content-Length") or 0)
+        while chunk := r.read(1 << 20):
+            done += len(chunk)
+            if done > limit:
+                raise RuntimeError("The download is larger than any Simple Pod release.")
+            h.update(chunk)
+            f.write(chunk)
+            if progress and size:
+                progress(done / size)
+    return h.hexdigest()
+
+
+def fetch_package(latest, folder, progress=None):
+    """Download this install's file from a release and check it against SHA256SUMS-X.Y.Z, which must be
+    signed with the release key in release-signers. Returns the file's path."""
+    version, asset, sums, sig = latest["tag"].removeprefix("v"), latest.get("asset"), latest.get("sums"), latest.get("sig")
+    if not (vtuple(version) and vtuple(version) > vtuple(VERSION)):
+        raise ValueError("There's nothing newer to install.")
+    if not (asset and sums and sig):
+        raise RuntimeError("This release has no signed download for this kind of install. Get it from the release page.")
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(mode=0o700, parents=True)
+    download(sums["url"], folder / "SHA256SUMS", 1 << 20)
+    download(sig["url"], folder / "SHA256SUMS.sig", 1 << 16)
+    try:
+        with open(folder / "SHA256SUMS", "rb") as f:
+            verified = subprocess.run(["ssh-keygen", "-Y", "verify", "-f", str(SIGNERS), "-I", "simple-pod-release",
+                                       "-n", SUMS_SIGNED_AS, "-s", str(folder / "SHA256SUMS.sig")],
+                                      stdin=f, capture_output=True, timeout=30).returncode == 0
+    except FileNotFoundError:
+        raise RuntimeError("Checking the update needs ssh-keygen: install the OpenSSH client.") from None
+    if not verified:
+        raise RuntimeError(f"{latest['tag']} isn't signed with the Simple Pod release key, so it wasn't installed.")
+    # The signed list names the file, and the name carries the version: an older release's list can't stand in.
+    name = asset["name"]
+    want = next((line.split()[0] for line in (folder / "SHA256SUMS").read_text().splitlines() if line.split()[1:] == [name]), None)
+    if not want or version not in name or Path(name).name != name:
+        raise RuntimeError("The signed checksums don't list this download, so it wasn't installed.")
+    path = folder / name
+    if download(asset["url"], path, 2 << 30, progress) != want:
+        path.unlink()
+        raise RuntimeError("The download doesn't match the signed checksums, so it wasn't installed.")
+    return path
+
+
+def replace_appimage(new):
+    """An AppImage is a single file: the new one takes its place and runs from the next start."""
+    image = os.environ.get("APPIMAGE")
+    if not image:
+        raise RuntimeError("Couldn't find this AppImage: start the new file instead.")
+    tmp = Path(image).with_name(f".{Path(image).name}.new")
+    shutil.copyfile(new, tmp)
+    tmp.chmod(0o755)
+    tmp.replace(image)
+    new.unlink()
+
+
+def run_package_update(latest):
+    """Installed from a package or AppImage. Packages need root, so the desktop window installs the checked
+    file (`state` "ready"): pkexec needs the desktop session's password dialog, which this service lacks."""
+    try:
+        path = fetch_package(latest, DATA / "update", lambda f: UPDATE.update(progress=round(f * 100)))
+        if PACKAGED.endswith(".AppImage"):
+            replace_appimage(path)
+            UPDATE.update(state="reopen", progress=None)
+        else:
+            UPDATE.update(state="ready", file=str(path), progress=None)
+    except Exception as e:
+        UPDATE.update(state="idle", error=str(e), progress=None)
 
 
 def install_update(tag):
@@ -702,8 +782,7 @@ def install_update(tag):
     if git("fetch", "--quiet", "--no-tags", "origin", f"+{ref}:{ref}").returncode:
         raise RuntimeError("Couldn't download the update.")
     # The trusted key comes from the version running now, never from the download.
-    signers = ROOT / "release-signers"
-    verified = git("-c", f"gpg.ssh.allowedSignersFile={signers}", "verify-tag", ref).returncode == 0
+    verified = git("-c", f"gpg.ssh.allowedSignersFile={SIGNERS}", "verify-tag", ref).returncode == 0
     named = re.search(rf"^tag {re.escape(tag)}$", git("cat-file", "tag", ref).stdout, re.M)  # no replayed old tags
     if not (verified and named):
         git("tag", "-d", tag)
@@ -1077,8 +1156,12 @@ class Handler(BaseHTTPRequestHandler):
         if not UPDATE["available"] or UPDATE["state"] != "idle":
             raise Fail(409, "Check for updates first.")
         if PACKAGED:
-            raise Fail(409, "Install the new package with your package manager.")
-        threading.Thread(target=run_update, args=(UPDATE["latest"]["tag"],), daemon=True).start()
+            if not self.local:
+                raise Fail(403, "Install it on the computer that runs Simple Pod.")
+            UPDATE.update(state="downloading", error=None, file=None, progress=0)  # before the thread: one at a time
+            threading.Thread(target=run_package_update, args=(UPDATE["latest"],), daemon=True).start()
+        else:
+            threading.Thread(target=run_update, args=(UPDATE["latest"]["tag"],), daemon=True).start()
         self.send_json({"ok": True}, 202)
 
     def get_scan(self):

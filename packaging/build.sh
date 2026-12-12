@@ -120,7 +120,7 @@ Version: $VERSION-1
 Architecture: $DEB
 Maintainer: $MAINTAINER
 Installed-Size: $(du -sk --exclude=DEBIAN "$B/deb" | cut -f1)
-Depends: openssl, ca-certificates
+Depends: openssl, ca-certificates, openssh-client
 Recommends: ffmpeg, avahi-utils, xdg-utils$DEB_GUI
 Section: sound
 Priority: optional
@@ -142,6 +142,8 @@ URL: $URL
 AutoReqProv: no
 Requires: openssl
 Requires: ca-certificates
+# ssh-keygen checks the signature on an update's checksums.
+Requires: (openssh-clients or openssh)
 Recommends: /usr/bin/ffmpeg
 Recommends: (avahi-tools or avahi-utils)
 Recommends: xdg-utils$RPM_GUI
@@ -181,6 +183,7 @@ arch = $ARCH
 license = MIT
 depend = openssl
 depend = ca-certificates
+depend = openssh
 optdepend = ffmpeg: MP3 output (WAV without it)
 optdepend = avahi: the simple-pod.local address
 optdepend = xdg-utils: open the browser from the app menu$ARCH_GUI
@@ -206,5 +209,14 @@ EOF
   fi
 done
 
-(cd dist && sha256sum -- *"$VERSION"* > "SHA256SUMS-$VERSION")
+(cd dist && rm -f "SHA256SUMS-$VERSION" "SHA256SUMS-$VERSION.sig" && sha256sum -- *"$VERSION"* > "SHA256SUMS-$VERSION")
+# Installed copies install an update only if the release key signed its checksums (see fetch_package).
+KEY=.release-keys/simple-pod-release
+if [ -f "$KEY" ]; then
+  ssh-keygen -q -Y sign -f "$KEY" -n simple-pod-release "dist/SHA256SUMS-$VERSION"
+  ssh-keygen -Y verify -f release-signers -I simple-pod-release -n simple-pod-release \
+    -s "dist/SHA256SUMS-$VERSION.sig" < "dist/SHA256SUMS-$VERSION" >/dev/null
+else
+  echo "No release key at $KEY: SHA256SUMS-$VERSION is unsigned, so installed copies won't install this build." >&2
+fi
 ls -lh dist

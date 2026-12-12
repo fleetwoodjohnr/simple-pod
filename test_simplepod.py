@@ -1,5 +1,5 @@
 """Run: python3 test_simplepod.py — parser check against a transcript shaped like a real episode."""
-import os, tempfile, time, types
+import functools, hashlib, http.server, os, subprocess, tempfile, threading, time, types
 from pathlib import Path
 
 import simplepod
@@ -91,4 +91,43 @@ try:
     raise AssertionError("a phone started Simple Vault")
 except simplepod.Fail as e:
     assert e.code == 403
+# a package install takes only a download whose checksums the release key signed, for a newer version
+with tempfile.TemporaryDirectory() as tmp:
+    tmp, www = Path(tmp), Path(tmp, "www")
+    www.mkdir()
+    for key in ("key", "other"):
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(tmp / key)], check=True)
+    signer = " ".join((tmp / "key.pub").read_text().split()[:2])
+    (tmp / "signers").write_text(f'simple-pod-release namespaces="git,simple-pod-release" {signer}\n')
+    new, old = "simple-pod-9.0.0-1.x86_64.rpm", "simple-pod-0.1.0-1.x86_64.rpm"
+    (www / new).write_bytes(b"new package")
+    (www / old).write_bytes(b"old package")
+    (www / "SHA256SUMS-9.0.0").write_text("".join(f"{hashlib.sha256((www / n).read_bytes()).hexdigest()}  {n}\n" for n in (new, old)))
+    for key, sig in (("other", "other.sig"), ("key", "SHA256SUMS-9.0.0.sig")):  # ssh-keygen asks before overwriting
+        subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", str(tmp / key), "-n", "simple-pod-release", str(www / "SHA256SUMS-9.0.0")],
+                       check=True, capture_output=True)
+        (www / "SHA256SUMS-9.0.0.sig").rename(www / sig)
+    quiet = type("Quiet", (http.server.SimpleHTTPRequestHandler,), {"log_message": lambda *a: None})
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(quiet, directory=str(www)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    at = lambda n: n and {"name": n, "url": f"http://127.0.0.1:{server.server_address[1]}/{n}"}
+    latest = {"tag": "v9.0.0", "asset": at(new), "sums": at("SHA256SUMS-9.0.0"), "sig": at("SHA256SUMS-9.0.0.sig")}
+    simplepod.SIGNERS = tmp / "signers"
+    assert simplepod.fetch_package(latest, tmp / "update").read_bytes() == b"new package"
+
+    def refused(release, why):
+        try:
+            simplepod.fetch_package(release, tmp / "update")
+        except (RuntimeError, ValueError) as e:
+            assert why in str(e), e
+            return
+        raise AssertionError(f"installed: {why}")
+
+    refused({**latest, "sig": at("other.sig")}, "isn't signed with the Simple Pod release key")
+    refused({**latest, "asset": at(old)}, "don't list this download")  # an older release's file under the new tag
+    refused({**latest, "tag": "v0.0.1"}, "nothing newer")
+    refused({**latest, "sig": None}, "no signed download")
+    (www / new).write_bytes(b"new packagf")
+    refused(latest, "doesn't match the signed checksums")
+    server.shutdown()
 print("ok")
