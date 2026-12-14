@@ -4,7 +4,21 @@ A private, offline podcast maker. Give it a two-speaker transcript and it reads 
 
 ![Simple Pod: a transcript with two detected speakers, a voice picked for each, and a podcast generating in the library](docs/screenshots/main.png)
 
-> **Early development (0.5.0).** Tested on Fedora (x86_64); the x86_64 installers were tested on Fedora, Debian, Arch and Gentoo. The Raspberry Pi setup, Bluetooth transfers and Wi-Fi switching are written but not yet tested on hardware.
+> **Early development (0.5.x).** Tested on Fedora (x86_64); the x86_64 installers were tested on Fedora, Debian, Arch and Gentoo. The Raspberry Pi setup, Bluetooth transfers and Wi-Fi switching are written but not yet tested on hardware.
+
+## Using Simple Pod
+
+1. **Add a transcript.** Type or paste it into **Transcript**, drop a `.txt` or `.md` file on the window, or click **Open transcript**. Give it a **Title**. The line under the box counts the speakers and lines it found.
+2. **Choose voices.** Each speaker appears on the right with a voice; the ▷ button previews it.
+3. **Set the pacing.** **Speed** (0.7× to 1.4×) and **Pause between speakers**.
+4. **Generate podcast.** It is made in the background, so you can close the page. Progress and the time left are shown.
+5. **Listen and keep it.** Pick it in the **Library** to play it, **Download** the MP3, **Save to Simple Vault** (desktop window, with Simple Vault installed) or **Delete** it.
+
+![A finished podcast with its player and Download button](docs/screenshots/player.png)
+
+**Settings** (the gear at the top right) has updates (**Check now**, and automatic updates off, daily or weekly), the addresses phones can use, the access code (**New code** replaces it), Bluetooth and Wi-Fi on a Raspberry Pi, and the theme.
+
+![Settings: updates, network addresses, Bluetooth and the access code](docs/screenshots/settings.png)
 
 ## Transcripts
 
@@ -26,12 +40,12 @@ Download the installer for your distro from the [latest release](https://github.
 
 | Distro | Download | Install it with |
 |---|---|---|
-| Fedora, RHEL, openSUSE | `simple-pod-0.5.0-1.x86_64.rpm` | `sudo dnf install ./simple-pod-0.5.0-1.x86_64.rpm` (openSUSE: `sudo zypper install ./…`) |
-| Debian, Ubuntu, Mint, Raspberry Pi OS | `simple-pod_0.5.0-1_amd64.deb` | `sudo apt install ./simple-pod_0.5.0-1_amd64.deb` |
-| Arch, Manjaro, EndeavourOS | `simple-pod-0.5.0-1-x86_64.pkg.tar.zst` | `sudo pacman -U simple-pod-0.5.0-1-x86_64.pkg.tar.zst` |
-| Any other | `Simple-Pod-0.5.0-x86_64.AppImage` | `chmod +x`, then run it. It needs libfuse2; without it, run it with `--appimage-extract` and start `squashfs-root/AppRun` |
+| Fedora, RHEL, openSUSE | `simple-pod-0.5.1-1.x86_64.rpm` | `sudo dnf install ./simple-pod-0.5.1-1.x86_64.rpm` (openSUSE: `sudo zypper install ./…`) |
+| Debian, Ubuntu, Mint, Raspberry Pi OS | `simple-pod_0.5.1-1_amd64.deb` | `sudo apt install ./simple-pod_0.5.1-1_amd64.deb` |
+| Arch, Manjaro, EndeavourOS | `simple-pod-0.5.1-1-x86_64.pkg.tar.zst` | `sudo pacman -U simple-pod-0.5.1-1-x86_64.pkg.tar.zst` |
+| Any other | `Simple-Pod-0.5.1-x86_64.AppImage` | `chmod +x`, then run it. It needs libfuse2; without it, run it with `--appimage-extract` and start `squashfs-root/AppRun` |
 
-`SHA256SUMS-0.5.0` lists each file's checksum, and `SHA256SUMS-0.5.0.sig` is its signature by the release key. Alpine and other musl-based distros, and 32-bit systems, aren't supported, because onnxruntime doesn't run there.
+`SHA256SUMS-0.5.1` lists each file's checksum, and `SHA256SUMS-0.5.1.sig` is its signature by the release key. Alpine and other musl-based distros, and 32-bit systems, aren't supported, because onnxruntime doesn't run there.
 
 Then open **Simple Pod** from your app menu. It opens in its own window, like the other Simple apps. On a machine without a screen, it tells you the address to open in a browser. From a terminal, `simple-pod` does the same, and `simple-pod code` prints the access code for phones. Closing the window stops Simple Pod, after any podcast still being made. If Simple Pod was already running when you opened the window, it keeps running. With the packages, Simple Pod runs as a systemd user service: `systemctl --user enable simple-pod` keeps it running from login, so phones can always reach it, and `systemctl --user stop simple-pod` stops it. Your podcasts and settings are in `~/.local/share/simple-pod`.
 

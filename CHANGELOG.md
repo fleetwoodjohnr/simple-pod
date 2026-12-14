@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1 (2026-12-13)
+
+- The README is now a manual: how to use each screen, with pictures. The app itself is unchanged.
+
 ## 0.5.0 (2026-12-11)
 
 - **Install updates from the app.** With an installer from the release page, Settings → Updates → **Install and restart** in Simple Pod's window downloads the new package, checks it, and installs it with your package manager (dnf, zypper, yum, apt-get or pacman) after your computer asks for your password; Simple Pod then restarts into it. The AppImage replaces itself, then opens as the new version next time. Before, Settings only offered the file, and in the desktop window that link could fail to open the browser. Coming from 0.4.0 or earlier, install 0.5.0 by hand once.
